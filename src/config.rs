@@ -20,6 +20,10 @@ pub struct DhcpConfig {
     pub lease_time: String,
     pub upstream_dns: Vec<String>,
     pub local_domain: String,
+    #[serde(default)]
+    pub redirect_dns: bool,
+    #[serde(default)]
+    pub block_dot: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,6 +124,8 @@ impl Default for FwConfig {
                 lease_time: "12h".to_string(),
                 upstream_dns: vec!["1.1.1.1".to_string(), "9.9.9.9".to_string()],
                 local_domain: "lan".to_string(),
+                redirect_dns: false,
+                block_dot: false,
             },
             ids: IdsConfig::default(),
             sqm: SqmConfig::default(),

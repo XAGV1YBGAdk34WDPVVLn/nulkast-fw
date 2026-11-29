@@ -9,6 +9,7 @@ use nulkast_fw::inspect::{nfqueue::spawn_nfqueue_workers, IdsMode, RuleEngine};
 use nulkast_fw::nft;
 use nulkast_fw::shaper;
 use nulkast_fw::store::{Store, StoreWriter};
+use nulkast_fw::telemetry::{spawn_telemetry, TelemetryHub};
 use serde::Serialize;
 use std::fs;
 use std::net::SocketAddr;
@@ -358,17 +359,32 @@ fn run(cli: Cli) -> Result<(), String> {
                     Duration::from_millis(1500),
                     retention_days,
                 );
-                let (events_tx, _) = tokio::sync::broadcast::channel(512);
-                let engine = Arc::new(std::sync::RwLock::new(RuleEngine::new(
+                let (events_tx, _) = tokio::sync::broadcast::channel(2048);
+                let telemetry = Arc::new(TelemetryHub::new());
+                let mut engine_inner = RuleEngine::new(
                     cfg.ids.enabled,
                     IdsMode::from_str(&cfg.ids.mode),
                     cfg.ids.queues,
                     cfg.ids.detect_dns_bypass,
                     cfg.ids.port_scan_threshold as usize,
                     cfg.blocked_domains.clone(),
-                )));
+                );
+                if let Ok((suricata_cnt, ja4_cnt)) =
+                    nulkast_fw::rule_store::reload_engine_from_disk(&cli.state_dir, &mut engine_inner)
+                {
+                    println!(
+                        "Loaded persistent IDS rules: {} Suricata, {} JA4",
+                        suricata_cnt, ja4_cnt
+                    );
+                }
+                let engine = Arc::new(std::sync::RwLock::new(engine_inner));
 
                 if !dry_run {
+                    spawn_telemetry(
+                        cli.config.clone(),
+                        Arc::clone(&telemetry),
+                        events_tx.clone(),
+                    );
                     spawn_collectors(
                         cli.config.clone(),
                         cli.state_dir.clone(),
@@ -391,6 +407,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     store,
                     writer,
                     engine,
+                    telemetry,
                     events_tx,
                     apply_lock: Arc::new(tokio::sync::Mutex::new(())),
                     dry_run,

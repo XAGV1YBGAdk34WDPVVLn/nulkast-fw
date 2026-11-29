@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Audit Log — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Audit Log</h1>
+            <p>Immutable record of firewall, DNS, IDS/IPS, and SQM changes.</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-refresh" class="btn">Refresh</button>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="toolbar">
+            <input id="audit-q" type="search" placeholder="Filter actor, action, target, or detail..." />
+            <span id="audit-count" class="muted">0 entries</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+              <tbody id="audit-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/audit.js"></script>
+</body>
+</html>

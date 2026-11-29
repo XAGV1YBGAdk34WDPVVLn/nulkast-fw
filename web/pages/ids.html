@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IDS / IPS — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Inline NFQUEUE IDS / IPS &amp; Threat Feeds</h1>
+            <p>Persistent residential Suricata rules, FoxIO JA4 TLS signatures, and 1-click curated threat feeds.</p>
+          </div>
+          <div class="topbar-controls">
+            <span id="ids-mode-badge" class="badge badge-warn">IDS: ALERT</span>
+            <button type="button" id="btn-toggle-ids" class="btn btn-danger">Switch to IPS (DROP)</button>
+            <button type="button" id="btn-pause" class="btn btn-warn">Pause Stream</button>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Live Inspection Alerts</h2>
+            <div class="topbar-controls">
+              <span id="ids-counts" class="muted">loading…</span>
+              <span id="alert-rate" class="badge badge-info">0 alerts/s</span>
+            </div>
+          </div>
+          <div class="toolbar">
+            <input id="alert-q" type="search" placeholder="Filter IP, category, JA4, SNI, detail..." />
+            <div class="pill-group" id="alert-pills">
+              <button type="button" class="pill active" data-action="all">All</button>
+              <button type="button" class="pill" data-action="dropped">Dropped</button>
+              <button type="button" class="pill" data-action="alert">Alert</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:360px;">
+            <table>
+              <thead><tr><th>Time</th><th>Category</th><th>Action</th><th>Source → Dest</th><th>Indicator / Detail</th></tr></thead>
+              <tbody id="alerts-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Custom Residential Suricata Rules (<span class="mono">custom.rules</span>)</h2>
+              <span id="custom-rule-count" class="badge badge-ok">0 rules</span>
+            </div>
+            <form id="form-custom-rules" class="stack-form">
+              <label class="form-field">Persisted across reboots &amp; feed syncs (edit and hot-reload live)
+                <textarea id="custom-rules-text" rows="14" class="mono" spellcheck="false"></textarea>
+              </label>
+              <div>
+                <button type="submit" class="btn btn-ok">Save &amp; Hot-Reload Rules</button>
+              </div>
+            </form>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:14px;">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>1-Click Curated Threat Feed Sync</h2>
+                <span class="muted">Kernel nftables O(1) drop</span>
+              </div>
+              <div class="panel-body" style="display:flex; flex-direction:column; gap:10px;">
+                <p class="muted" style="margin:0;">Pulls high-signal, zero-false-positive public IP/CIDR blocklists directly into <span class="mono">@blocked_ips</span>:</p>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-ok" data-sync-feed="spamhaus_drop">Sync Spamhaus DROP (Botnet CIDRs)</button>
+                  <button type="button" class="btn btn-ok" data-sync-feed="feodo_c2">Sync Abuse.ch Feodo Tracker (Malware C2)</button>
+                </div>
+                <div id="sync-status" class="muted"></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Active FoxIO JA4 Malware Signatures</h2>
+                <span id="ja4-count" class="badge badge-info">0 hashes</span>
+              </div>
+              <div class="table-wrap" style="max-height:200px;">
+                <table>
+                  <thead><tr><th>JA4 Fingerprint</th><th>Label</th></tr></thead>
+                  <tbody id="ja4-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Manual Feed / Rule Importer</h2>
+              </div>
+              <form id="form-feed" class="stack-form">
+                <div class="form-row">
+                  <label class="form-field">Feed Format
+                    <select id="feed-format">
+                      <option value="suricata">Suricata .rules subset</option>
+                      <option value="ja4">JA4 / SSLBL hashes</option>
+                      <option value="domain">Domain / Hosts / Adblock</option>
+                      <option value="ip">IP / CIDR threat list</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="form-field">Rules / Indicators
+                  <textarea id="feed-content" rows="5" class="mono" placeholder="Paste IP/CIDR, ||domain^, JA4 CSV, or Suricata .rules..."></textarea>
+                </label>
+                <div>
+                  <button type="submit" class="btn btn-ok">Import &amp; Persist</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/ids.js"></script>
+</body>
+</html>

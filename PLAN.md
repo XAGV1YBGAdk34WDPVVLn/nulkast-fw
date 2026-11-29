@@ -105,8 +105,9 @@
 
 ### Phase 5 — GEEKOM iX12 Hardware Cutover & Hardening
 *Deploy cleanly to the GEEKOM iX12 running stock minimal Debian.*
-- [ ] Idempotent `scripts/install.sh` (systemd unit, `sysctl.conf` tuning, `unattended-upgrades`, SSH key-only on LAN/mgmt, USB-C UART serial console enabled, I226-V interface pinning by MAC)
-- [ ] Spectrum 2-box cutover runbook (remove Spectrum router, 30s modem power-cycle, plug `wan0` into modem, `lan0` into wired LAN, `lan1` into Nest WiFi, `mgmt0` reserved for rescue)
+- [x] Idempotent `scripts/install.sh` (systemd unit, `sysctl.conf` tuning, `unattended-upgrades`, SSH key-only on LAN/mgmt, USB-C UART serial console enabled, I226-V interface pinning by MAC + `br0` LAN bridge, staging Wi-Fi + removable `nulkast-hw-diag` dev diagnostics)
+- [x] Headless unattended Debian 13 UEFI+BIOS ISO builder (`iso/build_iso.sh`, `iso/preseed.cfg.tmpl`, `iso/test_iso_qemu.sh` — verified end-to-end in QEMU/KVM OVMF) + safe Windows raw USB flasher (`scripts/win-flash-usb.ps1`)
+- [x] Spectrum 2-box cutover runbook (`scripts/cutover-runbook.md`: remove Spectrum router, 30s modem power-cycle, plug `wan0` into modem, `lan0` into wired LAN, `lan1` into Nest WiFi, `mgmt0` reserved for rescue)
 
 ---
 

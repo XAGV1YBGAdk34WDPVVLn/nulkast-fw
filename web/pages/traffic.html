@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live Traffic — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Live Traffic &amp; Conntrack Flows</h1>
+            <p>Real-time asynchronous flow stream passing through the firewall.</p>
+          </div>
+          <div class="topbar-controls">
+            <span id="flow-rate" class="badge badge-info">0 flows/s</span>
+            <button type="button" id="btn-pause" class="btn btn-warn">Pause Stream</button>
+            <button type="button" id="btn-clear" class="btn btn-ghost">Clear View</button>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="toolbar">
+            <input id="filter-q" type="search" placeholder="Filter by IP, port, state (e.g. 10.100.0., :443, ESTABLISHED)..." />
+            <div class="pill-group" id="proto-pills">
+              <button type="button" class="pill active" data-proto="all">All</button>
+              <button type="button" class="pill" data-proto="tcp">TCP</button>
+              <button type="button" class="pill" data-proto="udp">UDP</button>
+              <button type="button" class="pill" data-proto="icmp">ICMP</button>
+            </div>
+            <span id="flow-count" class="muted">0 rows</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Proto</th>
+                  <th>State</th>
+                  <th>Source</th>
+                  <th>Destination</th>
+                  <th>Orig / Reply</th>
+                  <th>Total</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="flows-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/traffic.js"></script>
+</body>
+</html>

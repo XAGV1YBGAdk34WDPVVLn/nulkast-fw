@@ -25,6 +25,9 @@ pub fn render_dnsmasq_conf(cfg: &FwConfig, state_dir: &Path) -> Result<String, S
     out.push_str("bogus-priv\n");
     out.push_str("no-resolv\n");
     out.push_str("bind-dynamic\n");
+    out.push_str("cache-size=4096\n");
+    out.push_str("dns-forward-max=512\n");
+    out.push_str("neg-ttl=30\n");
     out.push_str("log-queries\n");
     out.push_str(&format!("log-facility={}\n", log_file.display()));
     out.push_str(&format!("domain={}\n", cfg.dhcp.local_domain));
@@ -176,6 +179,11 @@ mod tests {
         cfg.blocked_domains = vec!["Ads.Bad.Test".into()];
         let sink = render_sinkhole_conf(&cfg).unwrap();
         assert!(sink.contains("address=/ads.bad.test/0.0.0.0"));
+
+        let conf = render_dnsmasq_conf(&cfg, Path::new("/var/lib/nulkast-fw")).unwrap();
+        assert!(conf.contains("cache-size=4096"));
+        assert!(conf.contains("dns-forward-max=512"));
+        assert!(conf.contains("neg-ttl=30"));
 
         let sample = "1732300000 02:42:ac:11:00:02 10.100.0.20 laptop-1 *\nmalformed line\n";
         let leases = parse_leases(sample);

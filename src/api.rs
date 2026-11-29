@@ -10,9 +10,10 @@ use crate::shaper;
 use crate::store::{
     now_unix, DbStats, NewAlert, NewAudit, NewDnsQuery, NewFlow, Store, StoreEvent, StoreWriter,
 };
+use crate::telemetry::{TelemetryHub, TelemetrySnapshot};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -22,18 +23,27 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const APP_CSS: &str = include_str!("../web/app.css");
-const APP_JS: &str = include_str!("../web/app.js");
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum WsEvent {
     Flow(NewFlow),
     DnsQuery(NewDnsQuery),
     Alert(NewAlert),
+    Telemetry(TelemetrySnapshot),
     RuleChanged { action: String, target: String },
     FirewallApplied { rollback_token: Option<String> },
+}
+
+impl WsEvent {
+    pub fn topic(&self) -> &'static str {
+        match self {
+            WsEvent::Flow(_) => "flow",
+            WsEvent::DnsQuery(_) => "dns",
+            WsEvent::Alert(_) => "alert",
+            WsEvent::Telemetry(_) => "telemetry",
+            WsEvent::RuleChanged { .. } | WsEvent::FirewallApplied { .. } => "rule",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -43,6 +53,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub writer: StoreWriter,
     pub engine: SharedRuleEngine,
+    pub telemetry: Arc<TelemetryHub>,
     pub events_tx: broadcast::Sender<WsEvent>,
     pub apply_lock: Arc<Mutex<()>>,
     pub dry_run: bool,
@@ -59,14 +70,21 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        // Embedded zero-build Web UI
-        .route("/", get(ui_index))
-        .route("/app.css", get(ui_css))
-        .route("/app.js", get(ui_js))
+        // Modular multi-page Web UI & ES modules
+        .merge(crate::web::web_router())
         // Strict async REST API v1
         .route("/api/v1/health", get(get_health))
         .route("/api/v1/status", get(get_status))
+        .route("/api/v1/telemetry", get(get_telemetry))
+        .route("/api/v1/network/peers", get(get_network_peers))
+        .route("/api/v1/services", get(get_services))
+        .route("/api/v1/blocked", get(get_blocked))
+        .route("/api/v1/export", get(get_export))
         .route("/api/v1/rules", get(get_rules))
+        .route(
+            "/api/v1/rules/ip-metadata",
+            get(get_ip_metadata).post(post_ip_metadata),
+        )
         .route("/api/v1/rules/ips", post(post_block_ip))
         .route("/api/v1/rules/ips/*ip", delete(delete_block_ip))
         .route("/api/v1/rules/domains", post(post_block_domain))
@@ -83,7 +101,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/alerts", get(get_alerts))
         .route("/api/v1/ids/status", get(get_ids_status))
         .route("/api/v1/ids/mode", post(post_ids_mode))
+        .route("/api/v1/ids/rules", get(get_ids_rules))
+        .route("/api/v1/ids/custom-rules", post(post_ids_custom_rules))
         .route("/api/v1/feeds/import", post(post_feeds_import))
+        .route("/api/v1/feeds/sync", post(post_feeds_sync))
         .route("/api/v1/sqm", get(get_sqm).post(post_sqm))
         .route("/api/v1/audit", get(get_audit))
         .route("/api/v1/firewall/apply", post(post_firewall_apply))
@@ -93,19 +114,118 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn ui_index() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX_HTML)
+async fn get_telemetry(State(st): State<AppState>) -> impl IntoResponse {
+    Json(st.telemetry.snapshot_with_history())
 }
 
-async fn ui_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+async fn get_network_peers(State(st): State<AppState>) -> Response {
+    let cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let store = Arc::clone(&st.store);
+    let dry_run = st.dry_run;
+    match tokio::task::spawn_blocking(move || crate::peers::collect_network_peers(&cfg, &store, dry_run)).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
-async fn ui_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        APP_JS,
-    )
+async fn get_services(State(st): State<AppState>) -> Response {
+    let cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let store = Arc::clone(&st.store);
+    let state_dir = st.state_dir.clone();
+    let dry_run = st.dry_run;
+    match tokio::task::spawn_blocking(move || {
+        crate::services::collect_services_overview(&cfg, &store, &state_dir, dry_run)
+    })
+    .await
+    {
+        Ok(overview) => Json(overview).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_blocked(State(st): State<AppState>) -> Response {
+    let store = Arc::clone(&st.store);
+    let dry_run = st.dry_run;
+    match tokio::task::spawn_blocking(move || {
+        crate::blocked::collect_blocked_overview(&store, dry_run)
+    })
+    .await
+    {
+        Ok(overview) => Json(overview).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    table: String,
+    since_id: Option<i64>,
+    limit: Option<usize>,
+}
+
+async fn get_export(State(st): State<AppState>, Query(q): Query<ExportQuery>) -> Response {
+    let table = q.table.trim().to_ascii_lowercase();
+    let since_id = q.since_id.unwrap_or(0).max(0);
+    let limit = q.limit.unwrap_or(5000).clamp(1, 10000);
+    let store = Arc::clone(&st.store);
+
+    match table.as_str() {
+        "flows" => match tokio::task::spawn_blocking(move || store.list_flows_since(since_id, limit)).await {
+            Ok(Ok(rows)) => {
+                let next_id = rows.last().map(|r| r.id).unwrap_or(since_id);
+                Json(serde_json::json!({
+                    "table": "flows",
+                    "since_id": since_id,
+                    "next_id": next_id,
+                    "count": rows.len(),
+                    "rows": rows
+                }))
+                .into_response()
+            }
+            Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+        "dns" => match tokio::task::spawn_blocking(move || store.list_dns_queries_since(since_id, limit)).await {
+            Ok(Ok(rows)) => {
+                let next_id = rows.last().map(|r| r.id).unwrap_or(since_id);
+                Json(serde_json::json!({
+                    "table": "dns",
+                    "since_id": since_id,
+                    "next_id": next_id,
+                    "count": rows.len(),
+                    "rows": rows
+                }))
+                .into_response()
+            }
+            Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+        "alerts" => match tokio::task::spawn_blocking(move || store.list_alerts_since(since_id, limit)).await {
+            Ok(Ok(rows)) => {
+                let next_id = rows.last().map(|r| r.id).unwrap_or(since_id);
+                Json(serde_json::json!({
+                    "table": "alerts",
+                    "since_id": since_id,
+                    "next_id": next_id,
+                    "count": rows.len(),
+                    "rows": rows
+                }))
+                .into_response()
+            }
+            Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+        _ => err_resp(
+            StatusCode::BAD_REQUEST,
+            "invalid table (expected: flows, dns, or alerts)",
+        ),
+    }
 }
 
 #[derive(Serialize)]
@@ -179,6 +299,39 @@ async fn get_rules(State(st): State<AppState>) -> Response {
         .into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+async fn get_ip_metadata(State(st): State<AppState>) -> Response {
+    let path = st.state_dir.join("ip_metadata.json");
+    match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(v) => Json(v).into_response(),
+            Err(_) => Json(serde_json::json!({})).into_response(),
+        },
+        Err(_) => Json(serde_json::json!({})).into_response(),
+    }
+}
+
+async fn post_ip_metadata(
+    State(st): State<AppState>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let Some(obj) = body.as_object() else {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "expected JSON object mapping cidr -> metadata",
+        );
+    };
+    let count = obj.len();
+    let path = st.state_dir.join("ip_metadata.json");
+    let serialized = match serde_json::to_string(&body) {
+        Ok(s) => s,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    if let Err(e) = tokio::fs::write(&path, serialized).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    Json(serde_json::json!({ "saved": count })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -711,6 +864,9 @@ async fn post_feeds_import(State(st): State<AppState>, Json(req): Json<FeedImpor
         "ja4" => {
             let ja4s = feeds::parse_ja4_feed(&req.content);
             let imported = ja4s.len();
+            if imported > 0 {
+                let _ = crate::rule_store::append_ja4_rules(&st.state_dir, &req.content);
+            }
             if let Ok(mut eng) = st.engine.write() {
                 for (h, label) in ja4s {
                     eng.ja4_blocklist.insert(h, label);
@@ -723,6 +879,9 @@ async fn post_feeds_import(State(st): State<AppState>, Json(req): Json<FeedImpor
             let parsed = feeds::parse_suricata_subset(&req.content);
             let imported = parsed.rules.len();
             let skipped = parsed.skipped_unsupported;
+            if imported > 0 {
+                let _ = crate::rule_store::append_feed_suricata(&st.state_dir, &req.content);
+            }
             if let Ok(mut eng) = st.engine.write() {
                 eng.suricata_rules.extend(parsed.rules);
             }
@@ -745,6 +904,112 @@ async fn post_feeds_import(State(st): State<AppState>, Json(req): Json<FeedImpor
             "invalid feed format (expected ip, domain, ja4, or suricata)",
         ),
     }
+}
+
+async fn get_ids_rules(State(st): State<AppState>) -> Response {
+    let dir = st.state_dir.clone();
+    match tokio::task::spawn_blocking(move || crate::rule_store::read_rules_inventory(&dir)).await {
+        Ok(Ok(inv)) => Json(inv).into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CustomRulesReq {
+    content: String,
+}
+
+async fn post_ids_custom_rules(
+    State(st): State<AppState>,
+    Json(req): Json<CustomRulesReq>,
+) -> Response {
+    let dir = st.state_dir.clone();
+    let content = req.content;
+    let saved = match tokio::task::spawn_blocking(move || {
+        crate::rule_store::save_custom_rules(&dir, &content)
+    })
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let reloaded = if let Ok(mut eng) = st.engine.write() {
+        crate::rule_store::reload_engine_from_disk(&st.state_dir, &mut eng)
+    } else {
+        Err("engine lock poisoned".into())
+    };
+    let (total_suricata, total_ja4) = match reloaded {
+        Ok(counts) => counts,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    record_mutation(
+        &st,
+        "update_custom_rules",
+        "custom.rules",
+        &format!("{} active ({} skipped)", saved.0, saved.1),
+    )
+    .await;
+    Json(serde_json::json!({
+        "saved": saved.0,
+        "skipped_unsupported": saved.1,
+        "total_suricata": total_suricata,
+        "total_ja4": total_ja4
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct FeedSyncReq {
+    source: String,
+}
+
+async fn post_feeds_sync(State(st): State<AppState>, Json(req): Json<FeedSyncReq>) -> Response {
+    let source = req.source.trim().to_lowercase();
+    let fetched = match tokio::task::spawn_blocking(move || crate::rule_store::fetch_ip_feed(&source)).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => return err_resp(StatusCode::BAD_GATEWAY, e),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let (label, ips) = fetched;
+    let fetched_count = ips.len();
+
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let existing: HashSet<String> = cfg.blocked_ips.iter().cloned().collect();
+    let mut added = 0usize;
+    for ip in ips {
+        if !existing.contains(&ip) {
+            cfg.blocked_ips.push(ip);
+            added += 1;
+        }
+    }
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(
+        &st,
+        "sync_feed",
+        &label,
+        &format!("{} fetched, {} newly added ({} total blocked IPs)", fetched_count, added, cfg.blocked_ips.len()),
+    )
+    .await;
+    Json(serde_json::json!({
+        "source": label,
+        "fetched": fetched_count,
+        "added": added,
+        "total_blocked_ips": cfg.blocked_ips.len()
+    }))
+    .into_response()
 }
 
 async fn get_sqm(State(st): State<AppState>) -> Response {
@@ -962,16 +1227,64 @@ async fn record_mutation(st: &AppState, action: &str, target: &str, detail: &str
     });
 }
 
-async fn ws_events(ws: WebSocketUpgrade, State(st): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws(socket, st.events_tx.subscribe()))
+#[derive(Deserialize, Default)]
+struct WsQuery {
+    topics: Option<String>,
 }
 
-async fn handle_ws(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>) {
-    while let Ok(ev) = rx.recv().await {
-        if let Ok(json) = serde_json::to_string(&ev) {
+async fn ws_events(
+    ws: WebSocketUpgrade,
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+) -> impl IntoResponse {
+    let topics: Option<HashSet<String>> = q.topics.map(|s| {
+        s.split(',')
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect()
+    });
+    let initial_telemetry = if topics.as_ref().map_or(true, |set| set.contains("telemetry")) {
+        let snap = st.telemetry.snapshot_with_history().latest;
+        if snap.ts > 0 { Some(snap) } else { None }
+    } else {
+        None
+    };
+    let rx = st.events_tx.subscribe();
+    ws.on_upgrade(move |socket| handle_ws(socket, rx, topics, initial_telemetry))
+}
+
+async fn handle_ws(
+    mut socket: WebSocket,
+    mut rx: broadcast::Receiver<WsEvent>,
+    topics: Option<HashSet<String>>,
+    initial_telemetry: Option<TelemetrySnapshot>,
+) {
+    if let Some(snap) = initial_telemetry {
+        if let Ok(json) = serde_json::to_string(&WsEvent::Telemetry(snap)) {
             if socket.send(Message::Text(json)).await.is_err() {
-                break;
+                return;
             }
+        }
+    }
+    loop {
+        match rx.recv().await {
+            Ok(ev) => {
+                if let Some(ref set) = topics {
+                    if !set.contains(ev.topic()) {
+                        continue;
+                    }
+                }
+                if let Ok(json) = serde_json::to_string(&ev) {
+                    if socket.send(Message::Text(json)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Skip lagged burst frames instead of disconnecting the live client.
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
 }
@@ -1012,6 +1325,7 @@ mod tests {
             store,
             writer,
             engine,
+            telemetry: Arc::new(TelemetryHub::new()),
             events_tx,
             apply_lock: Arc::new(Mutex::new(())),
             dry_run: true,
@@ -1029,7 +1343,7 @@ mod tests {
     async fn rest_api_crud_and_validation_contracts() {
         let (app, state, dir) = test_app().await;
 
-        // 1. Health & UI root
+        // 1. Health, telemetry & modular multi-page UI routes
         let resp = app
             .clone()
             .oneshot(Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap())
@@ -1038,12 +1352,49 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(json_body(resp).await["status"], "ok");
 
-        let ui = app
+        let tel = app
             .clone()
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .oneshot(Request::builder().uri("/api/v1/telemetry").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(ui.status(), StatusCode::OK);
+        assert_eq!(tel.status(), StatusCode::OK);
+
+        let peers = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/network/peers").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(peers.status(), StatusCode::OK);
+
+        let ids_rules = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/ids/rules").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ids_rules.status(), StatusCode::OK);
+
+        for route in [
+            "/",
+            "/traffic",
+            "/dns",
+            "/ids",
+            "/devices",
+            "/rules",
+            "/sqm",
+            "/audit",
+            "/static/css/tokens.css",
+            "/static/js/core/api.js",
+            "/static/js/core/ws.js",
+            "/static/js/core/theme.js",
+            "/static/js/pages/traffic.js",
+        ] {
+            let ui = app
+                .clone()
+                .oneshot(Request::builder().uri(route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(ui.status(), StatusCode::OK, "route {} failed", route);
+        }
 
         // 2. Reject invalid IP (400 Bad Request)
         let bad = app

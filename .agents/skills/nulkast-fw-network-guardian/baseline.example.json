@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-01-01",
+  "firewall": {
+    "api_url": "http://10.100.0.1:8265",
+    "ssh_host": "nulkast@10.100.0.1",
+    "wan_iface": "wan0",
+    "lan_iface": "br0",
+    "mgmt_iface": "mgmt0",
+    "ipv6_enabled": false,
+    "policies": {
+      "redirect_dns": true,
+      "block_dot": true,
+      "ids_mode": "alert"
+    }
+  },
+  "topology_notes": [
+    "Copy this file to baseline.json (gitignored) and populate with your local gateway, allowlisted peers, and household domains."
+  ],
+  "expected_wan_gateways": [
+    {
+      "ip": "198.51.100.1",
+      "mac": "02:00:00:00:01:01",
+      "label": "ISP upstream gateway (example)"
+    }
+  ],
+  "allowlisted_peers": [
+    {
+      "cidr": "203.0.113.10/32",
+      "ports": [51820],
+      "label": "Example WireGuard VPN Tunnel",
+      "never_block": true,
+      "learned_on": "2026-01-01"
+    }
+  ],
+  "allowlisted_ports": [53, 80, 123, 443, 993, 3544, 4500, 5223, 5228, 8443, 8883, 11095, 51820],
+  "allowlisted_domains": [
+    {
+      "suffix": "corp.example.com",
+      "reason": "Example corporate VPN domain",
+      "learned_on": "2026-01-01"
+    }
+  ],
+  "tracker_keywords": [
+    "telemetry",
+    "analytics",
+    "doubleclick",
+    "adservice",
+    "samsungacr",
+    "samsungads",
+    "samsungqbe",
+    "appsflyer",
+    "adjust.com",
+    "adjust.io",
+    "app-measurement",
+    "crashlytics",
+    "mixpanel",
+    "scorecardresearch",
+    "taboola",
+    "outbrain",
+    "events.data.microsoft.com"
+  ],
+  "thresholds": {
+    "high_upload_bytes": 10485760,
+    "min_flows_for_unusual_port": 1
+  }
+}

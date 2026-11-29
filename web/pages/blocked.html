@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blocked Traffic — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Blocked Traffic</h1>
+            <p>Everything NulKast-FW stopped: sinkholed DNS queries, blocked TLS SNI / IDS drops, and live kernel nftables drop counters.</p>
+          </div>
+          <div class="topbar-controls">
+            <span id="blk-rate" class="badge badge-danger">0 blocked/s</span>
+            <button type="button" id="btn-pause" class="btn btn-warn">Pause Stream</button>
+            <button type="button" id="btn-refresh" class="btn">Refresh Counters</button>
+          </div>
+        </div>
+
+        <section class="stats-grid">
+          <div class="stat-card"><span class="label">DNS Sinkholed (Recent)</span><span id="kpi-sink" class="value">0</span><span class="sub">resolved to 0.0.0.0</span></div>
+          <div class="stat-card"><span class="label">WAN Probes Dropped</span><span id="kpi-wan" class="value">0</span><span id="kpi-wan-sub" class="sub">0 B</span></div>
+          <div class="stat-card"><span class="label">Blocked IPs / Threat Feeds</span><span id="kpi-ip-drops" class="value">0</span><span id="kpi-ip-sub" class="sub">0 B</span></div>
+          <div class="stat-card"><span class="label">DoT 853 &amp; Paused MACs</span><span id="kpi-dot" class="value">0</span><span id="kpi-dot-sub" class="sub">0 B</span></div>
+        </section>
+
+        <section class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Live Blocked Feed</h2>
+              <span id="blk-count" class="muted">0 events</span>
+            </div>
+            <div class="toolbar">
+              <input id="blk-q" type="search" placeholder="Filter domain, IP, service, or detail..." />
+              <div class="pill-group" id="blk-pills">
+                <button type="button" class="pill active" data-kind="all">All</button>
+                <button type="button" class="pill" data-kind="dns_sinkhole">DNS Sinkhole</button>
+                <button type="button" class="pill" data-kind="tls_sni_block">TLS SNI</button>
+                <button type="button" class="pill" data-kind="ids_drop">IDS Drop</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Time</th><th>Type</th><th>Service</th><th>Target</th><th>Action</th></tr></thead>
+                <tbody id="blk-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:14px;">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Top Sinkholed Domains</h2>
+                <a href="/rules" class="btn btn-ghost">Manage Rules →</a>
+              </div>
+              <div class="table-wrap" style="max-height:320px;">
+                <table>
+                  <thead><tr><th>Domain</th><th>Service</th><th>Hits</th><th>Action</th></tr></thead>
+                  <tbody id="top-dom-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Kernel nftables Drop Counters</h2>
+                <span class="muted">since last apply</span>
+              </div>
+              <div class="table-wrap" style="max-height:240px;">
+                <table>
+                  <thead><tr><th>Rule Chain / Counter</th><th>Packets</th><th>Bytes</th></tr></thead>
+                  <tbody id="nft-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/blocked.js"></script>
+</body>
+</html>

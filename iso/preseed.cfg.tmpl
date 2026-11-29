@@ -1,0 +1,163 @@
+#### NulKast-FW Headless Unattended Debian 13 (Trixie) Preseed Configuration ####
+# Automatically installs stock minimal Debian 13 onto the internal SSD (skipping USB boot media),
+# configures safe staging DHCP + mDNS (nulkast-fw.local), enables USB-C UART serial console (ttyS0),
+# installs the user's SSH public key, and stages /opt/nulkast-fw/ ready for Phase 5 cutover.
+
+### Locale & Keyboard
+d-i debian-installer/language string en
+d-i debian-installer/country string US
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+
+### Network (automatically picks active wired port with DHCP, or falls back to Wi-Fi)
+d-i netcfg/choose_interface select auto
+d-i netcfg/link_wait_timeout string 10
+d-i netcfg/dhcp_timeout string 30
+d-i netcfg/get_hostname string nulkast-fw
+d-i netcfg/get_domain string lan
+d-i netcfg/wireless_wep string
+__WIFI_PRESEED_BLOCK__
+d-i hw-detect/load_firmware boolean true
+
+### Mirror
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+
+### Clock & Timezone
+d-i clock-setup/utc boolean true
+d-i time/zone string America/New_York
+d-i clock-setup/ntp boolean true
+
+### Users (root login disabled; admin user 'nulkast' with SSH key + sudo + console fallback password)
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string NulKast Admin
+d-i passwd/username string nulkast
+d-i passwd/user-password-crypted password __CONSOLE_PW_HASH__
+d-i passwd/user-default-groups string sudo adm systemd-journal dialout
+
+### Disk Selection: Dynamically pick the first internal NON-USB disk (never overwrite the USB installer!)
+d-i partman/early_command string \
+  TARGET=""; \
+  CDDEV="$(mount | awk '$3 == "/cdrom" {print $1}' | sed -E 's|^/dev/||; s|p?[0-9]+$||')"; \
+  for d in /sys/block/nvme* /sys/block/sd* /sys/block/vd* /sys/block/mmcblk*; do \
+    [ -e "$d" ] || continue; \
+    dev="$(basename "$d")"; \
+    [ "$dev" = "$CDDEV" ] && continue; \
+    case "$dev" in *boot*|*rpmb*) continue ;; esac; \
+    rem="$(cat "$d/removable" 2>/dev/null || echo 1)"; \
+    [ "$rem" = "1" ] && continue; \
+    real="$(readlink -f "$d" 2>/dev/null || true)"; \
+    case "$real" in */usb*) continue ;; esac; \
+    TARGET="/dev/$dev"; \
+    break; \
+  done; \
+  if [ -z "$TARGET" ]; then \
+    for d in /sys/block/vd* /sys/block/sd* /sys/block/nvme*; do \
+      [ -e "$d" ] || continue; \
+      dev="$(basename "$d")"; \
+      [ "$dev" = "$CDDEV" ] && continue; \
+      TARGET="/dev/$dev"; \
+      break; \
+    done; \
+  fi; \
+  echo "nulkast-preseed: selected install disk $TARGET (cdrom=$CDDEV)" > /dev/console; \
+  debconf-set partman-auto/disk "$TARGET"; \
+  debconf-set grub-installer/bootdev "$TARGET"
+
+### Partitioning (UEFI GPT + ESP or BIOS handled automatically by Debian's atomic recipe)
+d-i partman-auto/method string regular
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-auto/purge_lvm_from_device boolean true
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+
+### APT & Packages (minimal Debian + firewall/router runtime deps, zero desktop bloat)
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/cdrom/set-next boolean false
+d-i apt-setup/cdrom/set-failed boolean false
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/contrib boolean false
+d-i apt-setup/non-free boolean false
+tasksel tasksel/first multiselect standard, ssh-server
+d-i pkgsel/include string \
+  sudo \
+  systemd-resolved \
+  nftables \
+  dnsmasq \
+  conntrack \
+  iproute2 \
+  ethtool \
+  curl \
+  ca-certificates \
+  unattended-upgrades \
+  avahi-daemon \
+  libnss-mdns \
+  dnsutils \
+  pciutils \
+  usbutils \
+  tcpdump \
+  iperf3 \
+  mtr-tiny \
+  nmap \
+  arping \
+  bridge-utils \
+  lm-sensors \
+  nvme-cli \
+  smartmontools \
+  lshw \
+  dmidecode \
+  htop \
+  sysstat \
+  jq \
+  minicom \
+  python3 \
+  wpasupplicant \
+  iw \
+  rfkill \
+  wireless-regdb \
+  intel-microcode \
+  firmware-mediatek \
+  firmware-intel-graphics \
+  firmware-intel-misc
+d-i pkgsel/upgrade select safe-upgrade
+popularity-contest popularity-contest/participate boolean false
+
+### Bootloader (UEFI + Serial Console 115200n8)
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/force-efi-extra-removable boolean true
+
+### Post-Install Provisioning: SSH keys, sudoers, staging payload, safe DHCP+WiFi+mDNS, serial console
+d-i preseed/late_command string \
+  set -e; \
+  sed -i '/^deb cdrom:/s/^/# /' /target/etc/apt/sources.list || true; \
+  mkdir -p /target/home/nulkast/.ssh /target/opt/nulkast-fw; \
+  printf '%b\n' '__SSH_PUBKEYS_ESCAPED__' > /target/home/nulkast/.ssh/authorized_keys; \
+  chmod 700 /target/home/nulkast/.ssh; \
+  chmod 600 /target/home/nulkast/.ssh/authorized_keys; \
+  in-target chown -R nulkast:nulkast /home/nulkast/.ssh; \
+  printf 'nulkast ALL=(ALL) NOPASSWD:ALL\n' > /target/etc/sudoers.d/90-nulkast; \
+  chmod 440 /target/etc/sudoers.d/90-nulkast; \
+  if [ -d /cdrom/nulkast-fw ]; then \
+    cp -a /cdrom/nulkast-fw/. /target/opt/nulkast-fw/; \
+    chmod +x /target/opt/nulkast-fw/nulkast-fw /target/opt/nulkast-fw/scripts/install.sh /target/opt/nulkast-fw/scripts/nulkast-hw-diag.sh || true; \
+  fi; \
+  mkdir -p /target/etc/systemd/network; \
+  printf '[Match]\nType=ether\n\n[Network]\nDHCP=ipv4\nLinkLocalAddressing=ipv4\nMulticastDNS=yes\n' > /target/etc/systemd/network/90-staging-dhcp.network; \
+  printf 'source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n' > /target/etc/network/interfaces; \
+  in-target systemctl enable systemd-networkd systemd-resolved avahi-daemon serial-getty@ttyS0.service || true; \
+  in-target /opt/nulkast-fw/scripts/install.sh --stage > /target/var/log/nulkast-stage-install.log 2>&1
+
+### Finish & Auto-Reboot
+d-i cdrom-detect/eject boolean true
+d-i finish-install/reboot_in_progress note

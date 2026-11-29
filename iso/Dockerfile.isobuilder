@@ -1,0 +1,19 @@
+# Dockerized Headless Debian 13 Unattended ISO Builder & QEMU/UEFI Verifier (zero host installs)
+FROM debian:bookworm-slim
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xorriso \
+    cpio \
+    gzip \
+    whois \
+    ca-certificates \
+    curl \
+    qemu-system-x86 \
+    qemu-utils \
+    ovmf \
+    openssh-client \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

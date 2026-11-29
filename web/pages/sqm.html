@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SQM / CAKE — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>DOCSIS CAKE Traffic Shaper (SQM)</h1>
+            <p>Anti-bufferbloat egress &amp; IFB ingress shaping with live kernel tc qdisc counters.</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-refresh" class="btn">Refresh Stats</button>
+          </div>
+        </div>
+
+        <section class="two-col">
+          <div class="panel">
+            <div class="panel-head"><h2>Shaper Configuration</h2></div>
+            <form id="form-sqm" class="stack-form">
+              <label><input id="sqm-enabled" type="checkbox" /> Enable CAKE SQM</label>
+              <div class="form-row">
+                <label class="form-field">Download (Mbps)
+                  <input id="sqm-dl" type="number" min="1" max="10000" required />
+                </label>
+                <label class="form-field">Upload (Mbps)
+                  <input id="sqm-ul" type="number" min="1" max="10000" required />
+                </label>
+                <label class="form-field">Link Overhead
+                  <select id="sqm-overhead">
+                    <option value="docsis">DOCSIS (Cable / Spectrum)</option>
+                    <option value="ethernet">Ethernet / Fiber</option>
+                    <option value="pppoe-ptm">PPPoE / VDSL</option>
+                  </select>
+                </label>
+              </div>
+              <div>
+                <button type="submit" class="btn btn-ok">Save &amp; Apply SQM</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Live Kernel Qdisc Stats</h2></div>
+            <pre id="sqm-stats" class="code-pre">Loading…</pre>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/sqm.js"></script>
+</body>
+</html>

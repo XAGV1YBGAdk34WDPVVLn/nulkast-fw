@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Devices &amp; Peers — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Inside Devices &amp; Outside Peers</h1>
+            <p>Live LAN hosts (by MAC/IP), WAN upstream neighbors, active remote endpoints, and dropped outside probes.</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-auto" class="btn btn-ok">Auto-Refresh: ON</button>
+            <button type="button" id="btn-refresh" class="btn">Refresh Now</button>
+          </div>
+        </div>
+
+        <section class="stats-grid">
+          <div class="stat-card"><span class="label">Inside LAN Devices</span><span id="kpi-inside" class="value">0</span><span id="kpi-inside-sub" class="sub">br0 / mgmt0</span></div>
+          <div class="stat-card"><span class="label">Outside Remote Peers</span><span id="kpi-outside" class="value">0</span><span id="kpi-outside-sub" class="sub">active conntrack IPs</span></div>
+          <div class="stat-card"><span class="label">Inbound From Outside</span><span id="kpi-inbound" class="value">0</span><span id="kpi-inbound-sub" class="sub">should be 0</span></div>
+          <div class="stat-card"><span class="label">WAN Probes Dropped</span><span id="kpi-drops" class="value">0</span><span id="kpi-drops-sub" class="sub">0 B blocked</span></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Inside Network (LAN Devices)</h2>
+            <span id="dev-count" class="muted">0 devices</span>
+          </div>
+          <div class="toolbar">
+            <input id="dev-q" type="search" placeholder="Filter inside devices by IP, MAC, hostname, interface..." />
+          </div>
+          <div class="table-wrap" style="max-height:360px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>IP</th>
+                  <th>MAC</th>
+                  <th>Hostname</th>
+                  <th>Interface / State</th>
+                  <th>Active Flows</th>
+                  <th>Traffic (Tx / Rx)</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="devices-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Outside Network (Active Remote Peers)</h2>
+            <span id="peer-count" class="muted">0 remote IPs</span>
+          </div>
+          <div class="toolbar">
+            <input id="peer-q" type="search" placeholder="Filter remote IP, port, protocol, or local client..." />
+            <div class="pill-group" id="dir-pills">
+              <button type="button" class="pill active" data-dir="all">All</button>
+              <button type="button" class="pill" data-dir="outbound">Outbound</button>
+              <button type="button" class="pill" data-dir="inbound">Inbound</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Remote IP</th>
+                  <th>Direction</th>
+                  <th>Protocols / Ports</th>
+                  <th>Local Client(s)</th>
+                  <th>Flows</th>
+                  <th>Tx / Rx</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="peers-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>WAN L2 Upstream Neighbors (<span id="wan-name" class="mono">wan0</span>)</h2>
+            <span id="wan-neigh-note" class="muted">Expected: ISP gateway only</span>
+          </div>
+          <div class="table-wrap" style="max-height:220px;">
+            <table>
+              <thead><tr><th>Gateway / Neighbor IP</th><th>MAC</th><th>Interface</th><th>State</th></tr></thead>
+              <tbody id="wan-neigh-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/devices.js"></script>
+</body>
+</html>

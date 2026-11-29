@@ -1,0 +1,94 @@
+/* Theme tokens: Dark (default), Light, and High Contrast (WCAG AAA) */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --bg-elevated: #111720;
+  --panel: #151c26;
+  --panel-alt: #1a2330;
+  --border: #263242;
+  --border-strong: #3a4b63;
+  --text: #e6edf3;
+  --muted: #8b9bb0;
+  --accent: #388bfd;
+  --accent-soft: rgba(56, 139, 253, 0.16);
+  --rx: #38bdf8;
+  --rx-fill: rgba(56, 189, 248, 0.16);
+  --tx: #a78bfa;
+  --tx-fill: rgba(167, 139, 250, 0.16);
+  --ok: #2ea043;
+  --ok-text: #7ee787;
+  --ok-soft: rgba(46, 160, 67, 0.18);
+  --warn: #d29922;
+  --warn-text: #f0c05a;
+  --warn-soft: rgba(210, 153, 34, 0.18);
+  --danger: #f85149;
+  --danger-text: #ff9492;
+  --danger-soft: rgba(248, 81, 73, 0.18);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --border-width: 1px;
+  --focus-ring: 0 0 0 2px #388bfd;
+  --radius: 8px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f6fa;
+  --bg-elevated: #ffffff;
+  --panel: #ffffff;
+  --panel-alt: #f6f8fb;
+  --border: #d0d7de;
+  --border-strong: #8c959f;
+  --text: #1b222c;
+  --muted: #57606a;
+  --accent: #0969da;
+  --accent-soft: rgba(9, 105, 218, 0.12);
+  --rx: #0284c7;
+  --rx-fill: rgba(2, 132, 199, 0.14);
+  --tx: #7c3aed;
+  --tx-fill: rgba(124, 58, 237, 0.14);
+  --ok: #1a7f37;
+  --ok-text: #116329;
+  --ok-soft: rgba(26, 127, 55, 0.14);
+  --warn: #9a6700;
+  --warn-text: #7d4e00;
+  --warn-soft: rgba(154, 103, 0, 0.15);
+  --danger: #cf222e;
+  --danger-text: #a40e26;
+  --danger-soft: rgba(207, 34, 46, 0.13);
+  --shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+  --border-width: 1px;
+  --focus-ring: 0 0 0 2px #0969da;
+  --radius: 8px;
+}
+
+:root[data-theme="contrast"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-elevated: #000000;
+  --panel: #000000;
+  --panel-alt: #111111;
+  --border: #ffffff;
+  --border-strong: #ffff00;
+  --text: #ffffff;
+  --muted: #e5e5e5;
+  --accent: #ffff00;
+  --accent-soft: #222200;
+  --rx: #00ffff;
+  --rx-fill: rgba(0, 255, 255, 0.22);
+  --tx: #ff00ff;
+  --tx-fill: rgba(255, 0, 255, 0.22);
+  --ok: #00ff66;
+  --ok-text: #00ff66;
+  --ok-soft: #002910;
+  --warn: #ffcc00;
+  --warn-text: #ffcc00;
+  --warn-soft: #2e2400;
+  --danger: #ff4444;
+  --danger-text: #ff6666;
+  --danger-soft: #330000;
+  --shadow: none;
+  --border-width: 2px;
+  --focus-ring: 0 0 0 3px #ffff00;
+  --radius: 4px;
+}

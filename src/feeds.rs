@@ -198,7 +198,8 @@ fn parse_one_suricata_rule(line: &str) -> Option<SuricataRule> {
         }
     }
 
-    if tls_sni.is_none() && dns_query.is_none() && ja4_hash.is_none() {
+    let is_port_rule = matches!(proto.as_str(), "tcp" | "udp") && dst_port.is_some();
+    if tls_sni.is_none() && dns_query.is_none() && ja4_hash.is_none() && !is_port_rule {
         return None;
     }
 

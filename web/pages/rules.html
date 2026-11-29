@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rules — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Firewall Rules &amp; Sinkholes</h1>
+            <p>Manage atomic nftables IP/CIDR blocks, DNS sinkholed domains, and allowed WAN ports.</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-refresh" class="btn">Refresh</button>
+          </div>
+        </div>
+
+        <section class="three-col">
+          <div class="panel">
+            <div class="panel-head"><h2>Blocked IPs / CIDRs</h2><span id="cnt-ips" class="badge badge-danger">0</span></div>
+            <form id="form-ip" class="inline-form">
+              <input id="input-ip" type="text" placeholder="e.g. 203.0.113.0/24" required />
+              <button type="submit" class="btn btn-danger">Block</button>
+            </form>
+            <div class="toolbar">
+              <input id="filter-ips" type="search" placeholder="Search IP, country (RU/CN/US), ASN, org, feed..." />
+              <span id="ips-shown" class="muted"></span>
+            </div>
+            <ul id="list-ips" class="rule-list"></ul>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Sinkholed Domains</h2><span id="cnt-domains" class="badge badge-danger">0</span></div>
+            <form id="form-domain" class="inline-form">
+              <input id="input-domain" type="text" placeholder="e.g. tracker.example.com" required />
+              <button type="submit" class="btn btn-danger">Sinkhole</button>
+            </form>
+            <ul id="list-domains" class="rule-list"></ul>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Allowed WAN Ports</h2><span id="cnt-ports" class="badge badge-ok">0</span></div>
+            <form id="form-port" class="inline-form">
+              <select id="input-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+              <input id="input-port" type="number" min="1" max="65535" placeholder="Port" required />
+              <button type="submit" class="btn btn-ok">Allow</button>
+            </form>
+            <ul id="list-ports" class="rule-list"></ul>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/rules.js"></script>
+</body>
+</html>

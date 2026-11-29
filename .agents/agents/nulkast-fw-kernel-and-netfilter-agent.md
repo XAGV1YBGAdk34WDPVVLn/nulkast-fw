@@ -11,7 +11,7 @@ enable_write_tools: true
 enable_mcp_tools: false
 enable_subagent_tools: false
 version: "1.0.0"
-last_updated: "2026-11-22"
+last_updated: "2026-11-28"
 ---
 
 # NulKast-FW Kernel, Netfilter & SQM Specialist (`nulkast-fw-kernel-and-netfilter-agent`)

@@ -1,9 +1,15 @@
 pub mod api;
+pub mod blocked;
 pub mod collector;
 pub mod config;
 pub mod dns;
 pub mod feeds;
 pub mod inspect;
 pub mod nft;
+pub mod peers;
+pub mod rule_store;
+pub mod services;
 pub mod shaper;
 pub mod store;
+pub mod telemetry;
+pub mod web;

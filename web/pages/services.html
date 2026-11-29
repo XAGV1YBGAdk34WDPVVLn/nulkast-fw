@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Services &amp; Categories — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Services &amp; Vendors</h1>
+            <p>Live flows, DNS queries, sinkholed trackers, and blocked IPs grouped by vendor (computed on-demand, zero packet overhead).</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-expand-all" class="btn btn-ghost">Expand All</button>
+            <button type="button" id="btn-refresh" class="btn">Refresh</button>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="toolbar">
+            <input id="svc-q" type="search" placeholder="Search service, domain, or IP (e.g. tiktok, microsoft, samsung, 17.57)..." />
+            <div class="pill-group" id="cat-pills">
+              <button type="button" class="pill active" data-cat="all">All</button>
+              <button type="button" class="pill" data-cat="OS & Cloud">OS &amp; Cloud</button>
+              <button type="button" class="pill" data-cat="Social">Social</button>
+              <button type="button" class="pill" data-cat="Smart Home & TV">Smart Home &amp; TV</button>
+              <button type="button" class="pill" data-cat="Gaming & Media">Gaming &amp; Media</button>
+              <button type="button" class="pill" data-cat="Trackers & Ads">Trackers &amp; Ads</button>
+              <button type="button" class="pill" data-cat="VPN & Network">VPN &amp; Network</button>
+              <button type="button" class="pill" data-cat="Security">Threat Feeds</button>
+              <button type="button" class="pill" data-cat="Other">Uncategorized</button>
+            </div>
+            <span id="svc-count" class="muted">loading…</span>
+          </div>
+        </section>
+
+        <section id="services-list" class="service-list"></section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/services.js"></script>
+</body>
+</html>

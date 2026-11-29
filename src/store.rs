@@ -397,6 +397,95 @@ impl Store {
         Ok(out)
     }
 
+    pub fn list_flows_since(&self, since_id: i64, limit: usize) -> Result<Vec<FlowRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, proto, src_ip, src_port, dst_ip, dst_port, bytes_orig, bytes_reply, state
+                 FROM flows WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![since_id, limit as i64], |r| {
+                Ok(FlowRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    proto: r.get(2)?,
+                    src_ip: r.get(3)?,
+                    src_port: r.get::<_, i64>(4)? as u16,
+                    dst_ip: r.get(5)?,
+                    dst_port: r.get::<_, i64>(6)? as u16,
+                    bytes_orig: r.get::<_, i64>(7)? as u64,
+                    bytes_reply: r.get::<_, i64>(8)? as u64,
+                    state: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_dns_queries_since(&self, since_id: i64, limit: usize) -> Result<Vec<DnsQueryRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, client_ip, domain, qtype, action
+                 FROM dns_queries WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![since_id, limit as i64], |r| {
+                Ok(DnsQueryRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    client_ip: r.get(2)?,
+                    domain: r.get(3)?,
+                    qtype: r.get(4)?,
+                    action: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_alerts_since(&self, since_id: i64, limit: usize) -> Result<Vec<AlertRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, severity, category, action, src_ip, dst_ip, dst_port, indicator, detail
+                 FROM alerts WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![since_id, limit as i64], |r| {
+                Ok(AlertRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    severity: r.get(2)?,
+                    category: r.get(3)?,
+                    action: r.get(4)?,
+                    src_ip: r.get(5)?,
+                    dst_ip: r.get(6)?,
+                    dst_port: r.get::<_, i64>(7)? as u16,
+                    indicator: r.get(8)?,
+                    detail: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
     pub fn list_flows(&self, limit: usize) -> Result<Vec<FlowRecord>, String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         let mut stmt = conn
@@ -547,6 +636,13 @@ impl Store {
         conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .map_err(|e| e.to_string())
     }
+
+    /// Checkpoint & truncate the WAL file after pruning so disk usage stays bounded.
+    pub fn checkpoint_wal(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Non-blocking async handle that batches SQLite writes into periodic transactions.
@@ -610,10 +706,12 @@ impl StoreWriter {
                         let audit_cutoff = now.saturating_sub(30 * 86_400);
                         let st = Arc::clone(&store);
                         let _ = tokio::task::spawn_blocking(move || {
-                            st.apply_batch(&[StoreEvent::Prune {
+                            let res = st.apply_batch(&[StoreEvent::Prune {
                                 flow_dns_cutoff_ts: flow_dns_cutoff,
                                 audit_cutoff_ts: audit_cutoff,
-                            }])
+                            }]);
+                            let _ = st.checkpoint_wal();
+                            res
                         }).await;
                     }
                 }

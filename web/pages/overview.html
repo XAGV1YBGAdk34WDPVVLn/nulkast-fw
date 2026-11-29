@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Overview — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Firewall Overview</h1>
+            <p>Real-time WAN/LAN throughput, kernel telemetry, and live security summary.</p>
+          </div>
+          <div class="topbar-controls">
+            <a href="/traffic" class="btn btn-ok">Open Live Traffic →</a>
+            <a href="/ids" class="btn">IDS / IPS Alerts →</a>
+          </div>
+        </div>
+
+        <section class="stats-grid">
+          <div class="stat-card"><span class="label">WAN Download</span><span id="kpi-rx" class="value">0 bps</span><span id="kpi-rx-pps" class="sub">0 pps</span></div>
+          <div class="stat-card"><span class="label">WAN Upload</span><span id="kpi-tx" class="value">0 bps</span><span id="kpi-tx-pps" class="sub">0 pps</span></div>
+          <div class="stat-card"><span class="label">Active Conntrack</span><span id="kpi-conntrack" class="value">0</span><span id="kpi-flows" class="sub">0 recorded flows</span></div>
+          <div class="stat-card"><span class="label">CPU / Memory</span><span id="kpi-cpu" class="value">0%</span><span id="kpi-mem" class="sub">0 / 0 MB</span></div>
+          <div class="stat-card"><span class="label">Blocked Rules</span><span id="kpi-blocked" class="value">0</span><span id="kpi-blocked-sub" class="sub">0 IPs · 0 domains</span></div>
+          <div class="stat-card"><span class="label">Alerts / Uptime</span><span id="kpi-alerts" class="value">0</span><span id="kpi-uptime" class="sub">up -</span></div>
+        </section>
+
+        <section class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>WAN Live Throughput (60s)</h2>
+              <span id="wan-iface-badge" class="badge badge-info">wan0</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="wan-chart" class="chart-canvas"></canvas>
+              <div class="chart-legend">
+                <span><span class="legend-swatch" style="background:var(--rx)"></span>Download (Rx): <strong id="leg-rx">0 bps</strong></span>
+                <span><span class="legend-swatch" style="background:var(--tx)"></span>Upload (Tx): <strong id="leg-tx">0 bps</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Interface Counters</h2>
+              <span id="db-size-badge" class="muted">SQLite WAL: -</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Interface</th><th>Role</th><th>Rx Rate</th><th>Tx Rate</th><th>Total Rx / Tx</th><th>Drops</th></tr>
+                </thead>
+                <tbody id="iface-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Recent Flows</h2>
+              <a href="/traffic" class="btn btn-ghost">Full Stream →</a>
+            </div>
+            <div class="table-wrap" style="max-height:320px;">
+              <table>
+                <thead><tr><th>Proto</th><th>Source</th><th>Destination</th><th>Bytes</th></tr></thead>
+                <tbody id="ov-flows"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Recent IDS / IPS Alerts</h2>
+              <a href="/ids" class="btn btn-ghost">Full Alerts →</a>
+            </div>
+            <div class="table-wrap" style="max-height:320px;">
+              <table>
+                <thead><tr><th>Time</th><th>Category</th><th>Action</th><th>Indicator</th></tr></thead>
+                <tbody id="ov-alerts"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/overview.js"></script>
+</body>
+</html>

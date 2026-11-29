@@ -172,7 +172,7 @@ pub fn inspect_ipv4_packet(pkt: &[u8], engine: &RuleEngine) -> InspectOutcome {
             let tcp_hdr_len = ((l4[12] >> 4) as usize) * 4;
             let tcp_flags = l4[13];
 
-            // Behavioral LAN port-scan detection on TCP SYN
+            // Behavioral LAN port-scan detection & port-based Suricata rules on TCP SYN
             if (tcp_flags & 0x02) != 0 && (tcp_flags & 0x10) == 0 {
                 if engine.record_port_touch(&src_ip, &dst_ip, dst_port, ts) {
                     alerts.push(NewAlert {
@@ -186,6 +186,30 @@ pub fn inspect_ipv4_packet(pkt: &[u8], engine: &RuleEngine) -> InspectOutcome {
                         indicator: format!("{} distinct ports/10s", engine.port_scan_threshold),
                         detail: format!("LAN host {} scanning ports on {}", src_ip, dst_ip),
                     });
+                }
+                for r in &engine.suricata_rules {
+                    if r.proto == "tcp"
+                        && r.dst_port == Some(dst_port)
+                        && r.tls_sni.is_none()
+                        && r.dns_query.is_none()
+                        && r.ja4_hash.is_none()
+                    {
+                        let eff_drop = engine.mode == IdsMode::Drop && r.action == "drop";
+                        if eff_drop {
+                            should_drop = true;
+                        }
+                        alerts.push(NewAlert {
+                            ts,
+                            severity: "medium".into(),
+                            category: "suricata_port".into(),
+                            action: if eff_drop { "dropped" } else { "alert" }.into(),
+                            src_ip: src_ip.clone(),
+                            dst_ip: dst_ip.clone(),
+                            dst_port,
+                            indicator: format!("tcp/{}", dst_port),
+                            detail: format!("[sid:{}] {}", r.sid, r.msg),
+                        });
+                    }
                 }
             }
 
