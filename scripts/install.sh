@@ -317,9 +317,10 @@ Unattended-Upgrade::Remove-Unused-Dependencies "true";
 '
 }
 
-# 6. Disable stock dnsmasq & systemd-resolved stub so nulkast-fw owns port 53 cleanly
+# 6. Disable stock dnsmasq, stubby & systemd-resolved stub so nulkast-fw + unbound own port 53 cleanly
 disable_conflicting_services() {
   systemctl_disable_now dnsmasq.service
+  systemctl_disable_now stubby.service
   write_managed_file "/etc/systemd/resolved.conf.d/99-nulkast-fw.conf" "0644" "[Resolve]
 DNS=1.1.1.1 9.9.9.9
 FallbackDNS=8.8.8.8
@@ -335,13 +336,56 @@ DNSStubListener=no
   fi
 }
 
+# 6b. Configure Unbound as strict DNS-over-TLS forwarder on 127.0.0.53:53
+# (Replaces stubby 0.3.0, which lacks RFC 1035 wire compression and truncates large Akamai/Epic/Microsoft CNAME chains)
+configure_unbound_dot() {
+  write_managed_file "/etc/unbound/unbound.conf.d/nulkast-dot.conf" "0644" "# Managed by nulkast-fw — Strict DNS-over-TLS upstream forwarder
+server:
+    interface: 127.0.0.53
+    port: 53
+    do-ip4: yes
+    do-ip6: no
+    do-udp: yes
+    do-tcp: yes
+    access-control: 127.0.0.0/8 allow
+    tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt
+    edns-buffer-size: 1232
+    msg-cache-size: 8m
+    rrset-cache-size: 16m
+    num-threads: 2
+    prefetch: yes
+    qname-minimisation: yes
+    hide-identity: yes
+    hide-version: yes
+    so-reuseport: yes
+
+forward-zone:
+    name: \".\"
+    forward-tls-upstream: yes
+    forward-addr: 1.1.1.1@853#cloudflare-dns.com
+    forward-addr: 1.0.0.1@853#cloudflare-dns.com
+    forward-addr: 9.9.9.9@853#dns.quad9.net
+"
+  if [[ "$DRY_RUN" -eq 0 ]] && command -v unbound-checkconf >/dev/null 2>&1; then
+    unbound-checkconf >/dev/null
+    systemctl_enable unbound.service
+    if is_live_systemd; then
+      systemctl reset-failed unbound.service >/dev/null 2>&1 || true
+      systemctl restart unbound.service >/dev/null 2>&1 || true
+    fi
+    log "validated and enabled Unbound strict DoT on 127.0.0.53:53"
+  elif [[ "$DRY_RUN" -eq 0 ]]; then
+    log "WARNING: unbound not installed yet (install via: apt-get install -y unbound)"
+  fi
+}
+
 # 7. Install nulkast-fw systemd unit
 install_systemd_unit() {
   write_managed_file "/etc/systemd/system/nulkast-fw.service" "0644" "[Unit]
 Description=NulKast-FW Rust Firewall, IDS/IPS & DOCSIS SQM Daemon
 Documentation=file:///opt/nulkast-fw/PLAN.md
-After=network-online.target systemd-networkd.service
-Wants=network-online.target
+After=network-online.target systemd-networkd.service unbound.service
+Wants=network-online.target unbound.service
 
 [Service]
 Type=simple
@@ -349,11 +393,13 @@ StateDirectory=nulkast-fw
 ConfigurationDirectory=nulkast-fw
 ExecStartPre=${BIN_DST} --config ${CONFIG_PATH} --state-dir ${STATE_DIR} apply --no-rollback
 ExecStartPre=-${BIN_DST} --config ${CONFIG_PATH} --state-dir ${STATE_DIR} sqm apply
-ExecStart=${BIN_DST} --config ${CONFIG_PATH} --state-dir ${STATE_DIR} serve --bind 0.0.0.0:8265 --retention-days 7
+ExecStart=${BIN_DST} --config ${CONFIG_PATH} --state-dir ${STATE_DIR} serve --bind 0.0.0.0:8265 --retention-days 5
 ExecReload=${BIN_DST} --config ${CONFIG_PATH} --state-dir ${STATE_DIR} apply --no-rollback
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536
+MemoryHigh=384M
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target
@@ -385,7 +431,7 @@ ProcessSizeMax=64M
   # Rotate dnsmasq query log & diagnostic logs cleanly (SIGUSR2 reopens dnsmasq log)
   write_managed_file "/etc/logrotate.d/nulkast-fw" "0644" "/var/lib/nulkast-fw/dnsmasq.log {
     daily
-    maxsize 20M
+    maxsize 10M
     rotate 4
     compress
     delaycompress
@@ -409,7 +455,26 @@ ProcessSizeMax=64M
     notifempty
 }
 "
+  # Hourly timer ensures maxsize 10M triggers promptly during heavy telemetry/sinkhole storms
+  write_managed_file "/etc/systemd/system/nulkast-logrotate.service" "0644" "[Unit]
+Description=Rotate NulKast-FW logs when oversized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/logrotate /etc/logrotate.d/nulkast-fw
+"
+  write_managed_file "/etc/systemd/system/nulkast-logrotate.timer" "0644" "[Unit]
+Description=Hourly NulKast-FW logrotate check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"
   systemctl_daemon_reload
+  systemctl_enable nulkast-logrotate.timer
 }
 
 # 7b. Optional Wi-Fi client helper (for headless staging & optional backup admin access)
@@ -690,7 +755,7 @@ enabled = true
 range_start = \"${DHCP_START}\"
 range_end = \"${DHCP_END}\"
 lease_time = \"12h\"
-upstream_dns = [\"1.1.1.1\", \"9.9.9.9\"]
+upstream_dns = [\"127.0.0.53\"]
 local_domain = \"lan\"
 
 [ids]
@@ -731,6 +796,7 @@ configure_serial_console
 configure_ssh_hardening
 configure_unattended_upgrades
 disable_conflicting_services
+configure_unbound_dot
 install_systemd_unit
 configure_networkd_wait_online
 configure_wifi_staging

@@ -200,13 +200,14 @@ pub fn spawn_collectors(
     writer: StoreWriter,
     events_tx: broadcast::Sender<WsEvent>,
 ) {
-    // 1. Device + Flow collector (every 2 seconds)
+    // 1. Device + Flow collector (every 2 seconds; DB writes throttled to avoid row bloat)
     let cfg_path_1 = config_path.clone();
     let st_dir_1 = state_dir.clone();
     let writer_1 = writer.clone();
     let ev_tx_1 = events_tx.clone();
     tokio::spawn(async move {
-        let mut seen_flows: HashMap<String, (u64, u64)> = HashMap::new();
+        // Key -> (bytes_orig, bytes_reply, last_recorded_ts, last_state)
+        let mut seen_flows: HashMap<String, (u64, u64, u64, String)> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
             tick.tick().await;
@@ -274,26 +275,38 @@ pub fn spawn_collectors(
                     "{}:{}:{}:{}:{}",
                     f.proto, f.src_ip, f.src_port, f.dst_ip, f.dst_port
                 );
-                let changed = match seen_flows.get(&key) {
-                    Some(&(bo, br)) => bo != f.bytes_orig || br != f.bytes_reply,
-                    None => true,
+                let should_record = match seen_flows.get(&key) {
+                    None => true, // Brand-new flow: record immediately
+                    Some((bo, br, last_ts, last_state)) => {
+                        let bytes_changed = *bo != f.bytes_orig || *br != f.bytes_reply;
+                        let delta_bytes = f.bytes_orig.saturating_sub(*bo)
+                            + f.bytes_reply.saturating_sub(*br);
+                        let state_changed = *last_state != f.state;
+                        state_changed
+                            || (bytes_changed
+                                && (ts.saturating_sub(*last_ts) >= 30 || delta_bytes >= 1_048_576))
+                    }
                 };
-                if changed {
-                    seen_flows.insert(key, (f.bytes_orig, f.bytes_reply));
+                if should_record {
+                    seen_flows.insert(key, (f.bytes_orig, f.bytes_reply, ts, f.state.clone()));
                     let _ = ev_tx_1.send(WsEvent::Flow(f.clone()));
                     writer_1.try_send(StoreEvent::RecordFlow(f));
                 }
             }
-            if seen_flows.len() > 4096 {
-                seen_flows.clear();
+            if seen_flows.len() > 2048 {
+                seen_flows.retain(|_, (_, _, last_ts, _)| ts.saturating_sub(*last_ts) <= 300);
+                if seen_flows.len() > 8192 {
+                    seen_flows.clear();
+                }
             }
         }
     });
 
-    // 2. DNS log tailer (every 1 second)
+    // 2. DNS log tailer (every 1 second; starts at EOF & reads bounded 256 KiB chunks so restarts never bloat RAM or duplicate rows)
     tokio::spawn(async move {
         let log_path = state_dir.join("dnsmasq.log");
-        let mut offset: u64 = 0;
+        let mut offset: u64 = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let mut sinkhole_dedup: HashMap<(String, String, String), u64> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
@@ -308,15 +321,28 @@ pub fn spawn_collectors(
             let ts = now_unix();
             for line in lines {
                 if let Some(q) = parse_dnsmasq_query_line(&line, ts, &blocked) {
+                    if q.action == "sinkholed" {
+                        let dkey = (q.client_ip.clone(), q.domain.clone(), q.qtype.clone());
+                        if let Some(&prev_ts) = sinkhole_dedup.get(&dkey) {
+                            if ts.saturating_sub(prev_ts) < 10 {
+                                continue;
+                            }
+                        }
+                        sinkhole_dedup.insert(dkey, ts);
+                    }
                     let _ = events_tx.send(WsEvent::DnsQuery(q.clone()));
                     writer.try_send(StoreEvent::RecordDnsQuery(q));
                 }
+            }
+            if sinkhole_dedup.len() > 2048 {
+                sinkhole_dedup.retain(|_, last_ts| ts.saturating_sub(*last_ts) < 30);
             }
         }
     });
 }
 
 fn read_new_lines(path: &Path, mut offset: u64) -> (u64, Vec<String>) {
+    const MAX_CHUNK_BYTES: u64 = 256 * 1024;
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return (0, Vec::new()),
@@ -334,12 +360,25 @@ fn read_new_lines(path: &Path, mut offset: u64) -> (u64, Vec<String>) {
     if file.seek(SeekFrom::Start(offset)).is_err() {
         return (offset, Vec::new());
     }
-    let mut buf = String::new();
-    if file.read_to_string(&mut buf).is_err() {
-        return (offset, Vec::new());
-    }
-    let new_offset = offset + buf.len() as u64;
-    let lines = buf.lines().map(|l| l.to_string()).collect();
+    let to_read = (len - offset).min(MAX_CHUNK_BYTES) as usize;
+    let mut raw = vec![0u8; to_read];
+    let n = match file.read(&mut raw) {
+        Ok(0) | Err(_) => return (offset, Vec::new()),
+        Ok(n) => n,
+    };
+    raw.truncate(n);
+    // Stop on the last newline boundary so we never split a partial log line across ticks
+    let usable = if offset + (n as u64) < len {
+        match raw.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => pos + 1,
+            None => n,
+        }
+    } else {
+        n
+    };
+    let text = String::from_utf8_lossy(&raw[..usable]);
+    let new_offset = offset + usable as u64;
+    let lines = text.lines().map(|l| l.to_string()).collect();
     (new_offset, lines)
 }
 
@@ -395,5 +434,30 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].ip, "10.100.0.20");
         assert_eq!(parsed[0].mac, "02:42:ac:11:00:02");
+    }
+
+    #[test]
+    fn read_new_lines_respects_offset_and_truncation() {
+        let path = std::env::temp_dir().join(format!("nulkast-fw-tail-{}.log", now_unix()));
+        std::fs::write(&path, "line1\nline2\n").unwrap();
+        let eof = std::fs::metadata(&path).unwrap().len();
+        // Starting at EOF returns nothing
+        let (off1, lines1) = read_new_lines(&path, eof);
+        assert_eq!(off1, eof);
+        assert!(lines1.is_empty());
+        // Appending returns only new line
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        use std::io::Write;
+        writeln!(f, "line3").unwrap();
+        drop(f);
+        let (off2, lines2) = read_new_lines(&path, off1);
+        assert_eq!(lines2, vec!["line3".to_string()]);
+        assert!(off2 > off1);
+        // Log rotation (smaller file) resets to 0 cleanly
+        std::fs::write(&path, "rotated1\n").unwrap();
+        let (off3, lines3) = read_new_lines(&path, off2);
+        assert_eq!(lines3, vec!["rotated1".to_string()]);
+        assert_eq!(off3, "rotated1\n".len() as u64);
+        let _ = std::fs::remove_file(&path);
     }
 }

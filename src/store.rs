@@ -176,6 +176,7 @@ impl Store {
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -8000;
 
             CREATE TABLE IF NOT EXISTS devices (
                 mac TEXT PRIMARY KEY,
@@ -640,7 +641,7 @@ impl Store {
     /// Checkpoint & truncate the WAL file after pruning so disk usage stays bounded.
     pub fn checkpoint_wal(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum(2000); PRAGMA optimize;")
             .map_err(|e| e.to_string())
     }
 }

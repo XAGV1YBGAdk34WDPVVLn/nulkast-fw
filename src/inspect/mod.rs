@@ -65,6 +65,7 @@ pub struct RuleEngine {
     pub ja4_blocklist: HashMap<String, String>,
     pub suricata_rules: Vec<SuricataRule>,
     port_scan_window: Mutex<HashMap<(String, String), (u64, HashSet<u16>)>>,
+    alert_dedup_window: Mutex<HashMap<(String, String, String, String), u64>>,
 }
 
 impl RuleEngine {
@@ -86,7 +87,34 @@ impl RuleEngine {
             ja4_blocklist: HashMap::new(),
             suricata_rules: Vec::new(),
             port_scan_window: Mutex::new(HashMap::new()),
+            alert_dedup_window: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Rate-limit identical alerts per (category, action, src_ip, indicator) to at most once every 60s
+    /// so retry storms from sinkholed telemetry domains never flood SQLite while preserving packet verdicts.
+    pub fn should_emit_alert(&self, alert: &NewAlert) -> bool {
+        const COOLDOWN_SECS: u64 = 60;
+        let mut map = match self.alert_dedup_window.lock() {
+            Ok(m) => m,
+            Err(_) => return true,
+        };
+        if map.len() > 2048 {
+            map.retain(|_, ts| alert.ts.saturating_sub(*ts) <= COOLDOWN_SECS);
+        }
+        let key = (
+            alert.category.clone(),
+            alert.action.clone(),
+            alert.src_ip.clone(),
+            alert.indicator.clone(),
+        );
+        if let Some(&prev_ts) = map.get(&key) {
+            if alert.ts.saturating_sub(prev_ts) < COOLDOWN_SECS {
+                return false;
+            }
+        }
+        map.insert(key, alert.ts);
+        true
     }
 
     pub fn stats(&self) -> IdsStats {
@@ -420,5 +448,29 @@ mod tests {
         let r2 = inspect_ipv4_packet(&pkt, &drop_engine);
         assert_eq!(r2.verdict, PacketVerdict::Drop);
         assert_eq!(r2.alerts[0].action, "dropped");
+    }
+
+    #[test]
+    fn rate_limits_duplicate_alerts_within_60s_window() {
+        let engine = RuleEngine::new(true, IdsMode::Alert, 1, true, 12, vec![]);
+        let mut a = NewAlert {
+            ts: 1000,
+            severity: "high".into(),
+            category: "tls_sni_block".into(),
+            action: "alert".into(),
+            src_ip: "10.100.0.50".into(),
+            dst_ip: "20.42.65.92".into(),
+            dst_port: 443,
+            indicator: "tb.events.data.microsoft.com".into(),
+            detail: "Blocked TLS SNI".into(),
+        };
+        assert!(engine.should_emit_alert(&a));
+        a.ts = 1015;
+        assert!(!engine.should_emit_alert(&a)); // suppressed within 60s
+        a.action = "dropped".into();
+        assert!(engine.should_emit_alert(&a)); // action change emits immediately
+        a.action = "alert".into();
+        a.ts = 1061;
+        assert!(engine.should_emit_alert(&a)); // emitted again after 60s
     }
 }

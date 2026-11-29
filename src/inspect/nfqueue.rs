@@ -43,8 +43,16 @@ pub fn spawn_nfqueue_workers(
                         }
                     };
 
-                    let outcome = match eng.read() {
-                        Ok(guard) => inspect_ipv4_packet(msg.get_payload(), &guard),
+                    let (verdict, alerts_to_emit) = match eng.read() {
+                        Ok(guard) => {
+                            let outcome = inspect_ipv4_packet(msg.get_payload(), &guard);
+                            let filtered: Vec<_> = outcome
+                                .alerts
+                                .into_iter()
+                                .filter(|a| guard.should_emit_alert(a))
+                                .collect();
+                            (outcome.verdict, filtered)
+                        }
                         Err(_) => {
                             msg.set_verdict(Verdict::Accept);
                             let _ = queue.verdict(msg);
@@ -52,13 +60,13 @@ pub fn spawn_nfqueue_workers(
                         }
                     };
 
-                    match outcome.verdict {
+                    match verdict {
                         PacketVerdict::Accept => msg.set_verdict(Verdict::Accept),
                         PacketVerdict::Drop => msg.set_verdict(Verdict::Drop),
                     }
                     let _ = queue.verdict(msg);
 
-                    for alert in outcome.alerts {
+                    for alert in alerts_to_emit {
                         let _ = ev.send(WsEvent::Alert(alert.clone()));
                         wr.try_send(StoreEvent::RecordAlert(alert));
                     }
