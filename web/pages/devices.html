@@ -37,27 +37,85 @@
         <section class="panel">
           <div class="panel-head">
             <h2>Inside Network (LAN Devices)</h2>
-            <span id="dev-count" class="muted">0 devices</span>
+            <div style="display:flex;gap:10px;align-items:center;">
+              <span id="ap-status-badge" class="badge badge-info hidden"></span>
+              <span id="dev-count" class="muted">0 devices</span>
+            </div>
           </div>
           <div class="toolbar">
-            <input id="dev-q" type="search" placeholder="Filter inside devices by IP, MAC, hostname, interface..." />
+            <input id="dev-q" type="search" placeholder="Filter by alias, hostname, IP, MAC, vendor, Wi-Fi band, category..." />
+            <div class="pill-group" id="cat-pills">
+              <button type="button" class="pill active" data-cat="all">All</button>
+              <button type="button" class="pill" data-cat="infra">Infra</button>
+              <button type="button" class="pill" data-cat="computer">Computer</button>
+              <button type="button" class="pill" data-cat="phone">Phone</button>
+              <button type="button" class="pill" data-cat="iot">IoT</button>
+              <button type="button" class="pill" data-cat="console">Console</button>
+              <button type="button" class="pill" data-cat="media">Media</button>
+              <button type="button" class="pill" data-cat="other">Other</button>
+            </div>
           </div>
-          <div class="table-wrap" style="max-height:360px;">
+          <div class="table-wrap" style="max-height:420px;">
             <table>
               <thead>
                 <tr>
-                  <th>IP</th>
-                  <th>MAC</th>
-                  <th>Hostname</th>
-                  <th>Interface / State</th>
-                  <th>Active Flows</th>
+                  <th>Device / Tag</th>
+                  <th>IP &amp; MAC / Vendor</th>
+                  <th>Link / Wi-Fi</th>
+                  <th>Flows</th>
                   <th>Traffic (Tx / Rx)</th>
                   <th>Status</th>
-                  <th>Action</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="devices-body"></tbody>
             </table>
+          </div>
+        </section>
+
+        <section id="device-inspector" class="panel hidden">
+          <div class="panel-head">
+            <h2 id="insp-title">Device Inspector</h2>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="insp-sub" class="muted mono"></span>
+              <button type="button" id="insp-close" class="btn btn-ghost">Close</button>
+            </div>
+          </div>
+          <div id="insp-edit-bar" class="toolbar" style="flex-wrap:wrap;gap:8px;">
+            <input id="insp-alias" type="text" placeholder="Friendly alias (e.g. Flint 2 AP, Living Room TV)" style="max-width:260px;" />
+            <select id="insp-cat" style="max-width:150px;">
+              <option value="">Auto Category</option>
+              <option value="infra">infra</option>
+              <option value="computer">computer</option>
+              <option value="phone">phone</option>
+              <option value="iot">iot</option>
+              <option value="console">console</option>
+              <option value="media">media</option>
+              <option value="guest">guest</option>
+              <option value="other">other</option>
+            </select>
+            <input id="insp-notes" type="text" placeholder="Notes (optional)" style="max-width:260px;" />
+            <button type="button" id="insp-save" class="btn btn-ok">Save Identity</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;padding:0 16px 16px;">
+            <div>
+              <h3 style="margin:8px 0;font-size:0.95rem;">Top Queried Domains</h3>
+              <div class="table-wrap" style="max-height:240px;">
+                <table>
+                  <thead><tr><th>Domain</th><th>Queries</th><th>Blocked</th><th>Action</th></tr></thead>
+                  <tbody id="insp-domains"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h3 style="margin:8px 0;font-size:0.95rem;">Recent Flows</h3>
+              <div class="table-wrap" style="max-height:240px;">
+                <table>
+                  <thead><tr><th>Proto</th><th>Destination</th><th>Tx / Rx</th><th>State</th></tr></thead>
+                  <tbody id="insp-flows"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </section>
 

@@ -17,6 +17,22 @@ pub struct DeviceRecord {
     pub bytes_rx: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DeviceMeta {
+    pub mac: String,
+    pub alias: String,
+    pub category: String,
+    pub notes: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainCount {
+    pub domain: String,
+    pub queries: u64,
+    pub blocked: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowRecord {
     pub id: i64,
@@ -186,6 +202,14 @@ impl Store {
                 last_seen INTEGER NOT NULL,
                 bytes_tx INTEGER NOT NULL DEFAULT 0,
                 bytes_rx INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS device_meta (
+                mac TEXT PRIMARY KEY,
+                alias TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS flows (
@@ -643,6 +667,156 @@ impl Store {
         let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum(2000); PRAGMA optimize;")
             .map_err(|e| e.to_string())
+    }
+
+    pub fn list_device_meta_map(&self) -> Result<std::collections::HashMap<String, DeviceMeta>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT mac, alias, category, notes, updated_at FROM device_meta")
+            .map_err(|e| e.to_string())?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DeviceMeta {
+                    mac: r.get(0)?,
+                    alias: r.get(1)?,
+                    category: r.get(2)?,
+                    notes: r.get(3)?,
+                    updated_at: r.get::<_, i64>(4)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            let m = r.map_err(|e| e.to_string())?;
+            map.insert(m.mac.to_ascii_lowercase(), m);
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_device_meta(&self, mac: &str, alias: &str, category: &str, notes: &str) -> Result<DeviceMeta, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let norm_mac = mac.trim().to_ascii_lowercase();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO device_meta (mac, alias, category, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(mac) DO UPDATE SET
+               alias = excluded.alias,
+               category = excluded.category,
+               notes = excluded.notes,
+               updated_at = excluded.updated_at",
+            params![norm_mac, alias.trim(), category.trim().to_ascii_lowercase(), notes.trim(), now as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(DeviceMeta {
+            mac: norm_mac,
+            alias: alias.trim().to_string(),
+            category: category.trim().to_ascii_lowercase(),
+            notes: notes.trim().to_string(),
+            updated_at: now,
+        })
+    }
+
+    pub fn list_flows_for_ip(&self, ip: &str, limit: usize) -> Result<Vec<FlowRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, proto, src_ip, src_port, dst_ip, dst_port, bytes_orig, bytes_reply, state
+                 FROM flows WHERE src_ip = ?1 OR dst_ip = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![ip, limit as i64], |r| {
+                Ok(FlowRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    proto: r.get(2)?,
+                    src_ip: r.get(3)?,
+                    src_port: r.get::<_, i64>(4)? as u16,
+                    dst_ip: r.get(5)?,
+                    dst_port: r.get::<_, i64>(6)? as u16,
+                    bytes_orig: r.get::<_, i64>(7)? as u64,
+                    bytes_reply: r.get::<_, i64>(8)? as u64,
+                    state: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_dns_for_ip(&self, ip: &str, limit: usize) -> Result<Vec<DnsQueryRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, client_ip, domain, qtype, action
+                 FROM dns_queries WHERE client_ip = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![ip, limit as i64], |r| {
+                Ok(DnsQueryRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    client_ip: r.get(2)?,
+                    domain: r.get(3)?,
+                    qtype: r.get(4)?,
+                    action: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_top_domains_for_ip(&self, ip: &str, limit: usize) -> Result<Vec<DomainCount>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT domain, COUNT(*) AS cnt,
+                        SUM(CASE WHEN action = 'blocked' THEN 1 ELSE 0 END) AS blk
+                 FROM dns_queries
+                 WHERE client_ip = ?1
+                 GROUP BY domain
+                 ORDER BY cnt DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![ip, limit as i64], |r| {
+                Ok(DomainCount {
+                    domain: r.get(0)?,
+                    queries: r.get::<_, i64>(1)? as u64,
+                    blocked: r.get::<_, i64>(2)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_alerts_for_ip(&self, ip: &str, limit: usize) -> Result<Vec<AlertRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "store mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ts, severity, category, action, src_ip, dst_ip, dst_port, indicator, detail
+                 FROM alerts WHERE src_ip = ?1 OR dst_ip = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![ip, limit as i64], |r| {
+                Ok(AlertRecord {
+                    id: r.get(0)?,
+                    ts: r.get::<_, i64>(1)? as u64,
+                    severity: r.get(2)?,
+                    category: r.get(3)?,
+                    action: r.get(4)?,
+                    src_ip: r.get(5)?,
+                    dst_ip: r.get(6)?,
+                    dst_port: r.get::<_, i64>(7)? as u16,
+                    indicator: r.get(8)?,
+                    detail: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 }
 

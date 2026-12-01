@@ -1,5 +1,7 @@
+use crate::ap::{ApSnapshot, ApStatus, SharedApState};
 use crate::collector::parse_conntrack_line;
 use crate::config::FwConfig;
+use crate::oui::{infer_category, is_randomized_mac, lookup_vendor};
 use crate::store::{now_unix, Store};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -10,6 +12,15 @@ pub struct InsideDevice {
     pub ip: String,
     pub mac: String,
     pub hostname: String,
+    pub alias: String,
+    pub category: String,
+    pub notes: String,
+    pub vendor: String,
+    pub randomized_mac: bool,
+    pub connection: String, // "5 GHz" | "2.4 GHz" | "Wired" | ""
+    pub signal_dbm: Option<i32>,
+    pub rx_mbps: Option<f32>,
+    pub tx_mbps: Option<f32>,
     pub iface: String,
     pub neigh_state: String,
     pub paused: bool,
@@ -56,6 +67,7 @@ pub struct NetworkPeersSnapshot {
     pub wan_neighbors: Vec<WanNeighbor>,
     pub outside_peers: Vec<OutsidePeer>,
     pub wan_drops: WanDropStats,
+    pub ap_status: Option<ApStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -243,10 +255,20 @@ pub fn aggregate_conntrack(
 }
 
 /// Collect a live snapshot of inside devices, WAN L2 neighbors, outside remote peers, and WAN drops.
-pub fn collect_network_peers(cfg: &FwConfig, store: &Store, dry_run: bool) -> NetworkPeersSnapshot {
+pub fn collect_network_peers(
+    cfg: &FwConfig,
+    store: &Store,
+    ap_state: Option<&SharedApState>,
+    dry_run: bool,
+) -> NetworkPeersSnapshot {
     let ts = now_unix();
     let paused: HashSet<String> = cfg.paused_macs.iter().map(|m| m.to_lowercase()).collect();
     let blocked_ips: HashSet<String> = cfg.blocked_ips.iter().cloned().collect();
+    let meta_map = store.list_device_meta_map().unwrap_or_default();
+    let ap_snap: ApSnapshot = ap_state
+        .and_then(|s| s.read().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let ap_online = ap_snap.status.as_ref().map(|s| s.ok).unwrap_or(false);
 
     let neigh_out = if dry_run {
         String::new()
@@ -306,47 +328,77 @@ pub fn collect_network_peers(cfg: &FwConfig, store: &Store, dry_run: bool) -> Ne
     let stored_devices = store.list_devices(512).unwrap_or_default();
     let mut inside_by_mac: HashMap<String, InsideDevice> = HashMap::new();
 
+    let build_inside = |ip: String,
+                        mac: String,
+                        hostname: String,
+                        iface: String,
+                        neigh_state: String,
+                        last_seen: u64|
+     -> InsideDevice {
+        let (flows, tx, rx) = inside_stats.get(&ip).copied().unwrap_or((0, 0, 0));
+        let clean_host = if hostname == "*" { String::new() } else { hostname };
+        let vendor = lookup_vendor(&mac);
+        let randomized = is_randomized_mac(&mac);
+        let meta = meta_map.get(&mac);
+        let alias = meta.map(|m| m.alias.clone()).unwrap_or_default();
+        let notes = meta.map(|m| m.notes.clone()).unwrap_or_default();
+        let category = meta
+            .filter(|m| !m.category.is_empty())
+            .map(|m| m.category.clone())
+            .unwrap_or_else(|| {
+                let name = if !alias.is_empty() { &alias } else { &clean_host };
+                infer_category(name, &vendor).to_string()
+            });
+        let wifi = ap_snap.stations.get(&mac);
+        let connection = if let Some(w) = wifi {
+            w.band.clone()
+        } else if ap_online {
+            "Wired".to_string()
+        } else {
+            String::new()
+        };
+        InsideDevice {
+            ip,
+            paused: paused.contains(&mac),
+            mac,
+            hostname: clean_host,
+            alias,
+            category,
+            notes,
+            vendor,
+            randomized_mac: randomized,
+            connection,
+            signal_dbm: wifi.map(|w| w.signal_dbm),
+            rx_mbps: wifi.map(|w| w.rx_mbps),
+            tx_mbps: wifi.map(|w| w.tx_mbps),
+            iface,
+            neigh_state,
+            active_flows: flows,
+            bytes_tx: tx,
+            bytes_rx: rx,
+            last_seen,
+        }
+    };
+
     for d in stored_devices {
         let mac = d.mac.to_lowercase();
         let neigh = neigh_by_mac.remove(&mac);
-        let (flows, tx, rx) = inside_stats.get(&d.ip).copied().unwrap_or((0, 0, 0));
+        let iface = neigh
+            .as_ref()
+            .map(|n| n.iface.clone())
+            .unwrap_or_else(|| cfg.interfaces.lan.first().cloned().unwrap_or_else(|| "br0".into()));
+        let neigh_state = neigh.map(|n| n.state).unwrap_or_else(|| "LEASE".into());
         inside_by_mac.insert(
             mac.clone(),
-            InsideDevice {
-                ip: d.ip,
-                paused: paused.contains(&mac),
-                mac,
-                hostname: d.hostname,
-                iface: neigh
-                    .as_ref()
-                    .map(|n| n.iface.clone())
-                    .unwrap_or_else(|| cfg.interfaces.lan.first().cloned().unwrap_or_else(|| "br0".into())),
-                neigh_state: neigh.map(|n| n.state).unwrap_or_else(|| "LEASE".into()),
-                active_flows: flows,
-                bytes_tx: tx,
-                bytes_rx: rx,
-                last_seen: d.last_seen,
-            },
+            build_inside(d.ip, mac, d.hostname, iface, neigh_state, d.last_seen),
         );
     }
 
     // Add any live LAN neighbors not yet in SQLite
     for (mac, n) in neigh_by_mac {
-        let (flows, tx, rx) = inside_stats.get(&n.ip).copied().unwrap_or((0, 0, 0));
         inside_by_mac.insert(
             mac.clone(),
-            InsideDevice {
-                ip: n.ip,
-                paused: paused.contains(&mac),
-                mac,
-                hostname: String::new(),
-                iface: n.iface,
-                neigh_state: n.state,
-                active_flows: flows,
-                bytes_tx: tx,
-                bytes_rx: rx,
-                last_seen: ts,
-            },
+            build_inside(n.ip, mac, String::new(), n.iface, n.state, ts),
         );
     }
 
@@ -364,6 +416,7 @@ pub fn collect_network_peers(cfg: &FwConfig, store: &Store, dry_run: bool) -> Ne
         wan_neighbors,
         outside_peers,
         wan_drops,
+        ap_status: ap_snap.status,
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod ap;
 pub mod api;
 pub mod blocked;
 pub mod collector;
@@ -6,6 +7,7 @@ pub mod dns;
 pub mod feeds;
 pub mod inspect;
 pub mod nft;
+pub mod oui;
 pub mod peers;
 pub mod rule_store;
 pub mod services;

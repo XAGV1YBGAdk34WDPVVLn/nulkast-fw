@@ -401,6 +401,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     }
                 }
 
+                let ap_state = nulkast_fw::ap::new_shared_ap_state();
+                if !dry_run && cfg.ap.enabled {
+                    nulkast_fw::ap::spawn_ap_poller(cfg.ap.clone(), Arc::clone(&ap_state));
+                }
+
                 let state = AppState {
                     config_path: cli.config.clone(),
                     state_dir: cli.state_dir.clone(),
@@ -408,6 +413,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     writer,
                     engine,
                     telemetry,
+                    ap_state,
                     events_tx,
                     apply_lock: Arc::new(tokio::sync::Mutex::new(())),
                     dry_run,

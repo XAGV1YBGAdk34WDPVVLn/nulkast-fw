@@ -5,6 +5,7 @@ import { $, esc, fmtTime, initShell, LiveStreamTable, toast } from '../core/ui.j
 const stream = new EventStream(['dns', 'rule']);
 let actionFilter = 'all';
 let queryFilter = '';
+let deviceByIp = {};
 
 const table = new LiveStreamTable({
   tbody: $('dns-body'),
@@ -12,15 +13,19 @@ const table = new LiveStreamTable({
   matchesFilter: (q) => {
     if (actionFilter !== 'all' && q.action !== actionFilter) return false;
     if (!queryFilter) return true;
-    const hay = `${q.client_ip} ${q.domain} ${q.qtype} ${q.action}`.toLowerCase();
+    const d = deviceByIp[q.client_ip] || {};
+    const hay = `${q.client_ip} ${q.domain} ${q.qtype} ${q.action} ${d.alias || ''} ${d.hostname || ''} ${d.category || ''} ${d.vendor || ''}`.toLowerCase();
     return hay.includes(queryFilter);
   },
   renderRow: (q) => {
     const tr = document.createElement('tr');
     const badge = q.action === 'sinkholed' ? 'badge-danger' : 'badge-ok';
+    const d = deviceByIp[q.client_ip];
+    const lbl = d ? (d.alias || d.hostname || '') : '';
+    const clientCell = lbl ? `<strong>${esc(lbl)}</strong> <span class="muted">(${esc(q.client_ip)})</span>` : esc(q.client_ip);
     tr.innerHTML = `
       <td class="mono">${fmtTime(q.ts)}</td>
-      <td class="mono">${esc(q.client_ip)}</td>
+      <td class="mono">${clientCell}</td>
       <td class="mono">${esc(q.domain)}</td>
       <td>${esc(q.qtype)}</td>
       <td><span class="badge ${badge}">${esc(q.action)}</span></td>
@@ -112,7 +117,12 @@ stream.on('rule_changed', () => loadHosts());
 
 async function init() {
   initShell('dns', stream);
-  const [queries] = await Promise.all([api.dnsQueries(120).catch(() => []), loadHosts()]);
+  const [devs, queries] = await Promise.all([
+    api.devices().catch(() => []),
+    api.dnsQueries(120).catch(() => []),
+    loadHosts(),
+  ]);
+  deviceByIp = Object.fromEntries((devs || []).map((d) => [d.ip, d]));
   table.seed(queries);
   stream.connect();
 }

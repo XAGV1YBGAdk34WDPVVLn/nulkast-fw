@@ -1,3 +1,4 @@
+use crate::ap::{ApSnapshot, SharedApState};
 use crate::config::{
     validate_domain, validate_ipv4, validate_ipv4_or_cidr, validate_mac, validate_proto,
     AllowedPort, FwConfig,
@@ -6,6 +7,7 @@ use crate::dns;
 use crate::feeds;
 use crate::inspect::{IdsMode, SharedRuleEngine};
 use crate::nft;
+use crate::oui::{infer_category, is_randomized_mac, lookup_vendor};
 use crate::shaper;
 use crate::store::{
     now_unix, DbStats, NewAlert, NewAudit, NewDnsQuery, NewFlow, Store, StoreEvent, StoreWriter,
@@ -15,7 +17,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +56,7 @@ pub struct AppState {
     pub writer: StoreWriter,
     pub engine: SharedRuleEngine,
     pub telemetry: Arc<TelemetryHub>,
+    pub ap_state: SharedApState,
     pub events_tx: broadcast::Sender<WsEvent>,
     pub apply_lock: Arc<Mutex<()>>,
     pub dry_run: bool,
@@ -92,6 +95,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/rules/ports", post(post_allow_port))
         .route("/api/v1/rules/ports/:proto/:port", delete(delete_allow_port))
         .route("/api/v1/devices", get(get_devices))
+        .route("/api/v1/devices/:mac/meta", put(put_device_meta))
+        .route("/api/v1/devices/:ip/detail", get(get_device_detail))
         .route("/api/v1/devices/:mac/pause", post(post_pause_device))
         .route("/api/v1/devices/:mac/pause", delete(delete_pause_device))
         .route("/api/v1/flows", get(get_flows))
@@ -124,8 +129,13 @@ async fn get_network_peers(State(st): State<AppState>) -> Response {
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let store = Arc::clone(&st.store);
+    let ap_state = Arc::clone(&st.ap_state);
     let dry_run = st.dry_run;
-    match tokio::task::spawn_blocking(move || crate::peers::collect_network_peers(&cfg, &store, dry_run)).await {
+    match tokio::task::spawn_blocking(move || {
+        crate::peers::collect_network_peers(&cfg, &store, Some(&ap_state), dry_run)
+    })
+    .await
+    {
         Ok(snap) => Json(snap).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -221,9 +231,32 @@ async fn get_export(State(st): State<AppState>, Query(q): Query<ExportQuery>) ->
             Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
             Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         },
+        "devices" => {
+            let cfg = match FwConfig::load(&st.config_path) {
+                Ok(c) => c,
+                Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            let ap_state = Arc::clone(&st.ap_state);
+            let dry_run = st.dry_run;
+            match tokio::task::spawn_blocking(move || {
+                crate::peers::collect_network_peers(&cfg, &store, Some(&ap_state), dry_run)
+            })
+            .await
+            {
+                Ok(snap) => Json(serde_json::json!({
+                    "table": "devices",
+                    "ts": snap.ts,
+                    "count": snap.inside.len(),
+                    "ap_status": snap.ap_status,
+                    "rows": snap.inside
+                }))
+                .into_response(),
+                Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
         _ => err_resp(
             StatusCode::BAD_REQUEST,
-            "invalid table (expected: flows, dns, or alerts)",
+            "invalid table (expected: flows, dns, alerts, or devices)",
         ),
     }
 }
@@ -543,6 +576,15 @@ struct DeviceView {
     mac: String,
     ip: String,
     hostname: String,
+    alias: String,
+    category: String,
+    notes: String,
+    vendor: String,
+    randomized_mac: bool,
+    connection: String,
+    signal_dbm: Option<i32>,
+    rx_mbps: Option<f32>,
+    tx_mbps: Option<f32>,
     last_seen: u64,
     paused: bool,
 }
@@ -554,39 +596,158 @@ async fn get_devices(State(st): State<AppState>) -> Response {
     };
     let paused: HashSet<String> = cfg.paused_macs.iter().map(|m| m.to_lowercase()).collect();
     let store = Arc::clone(&st.store);
-    let stored = match tokio::task::spawn_blocking(move || store.list_devices(500)).await {
-        Ok(Ok(d)) => d,
+    let (stored, meta_map) = match tokio::task::spawn_blocking(move || {
+        let d = store.list_devices(500)?;
+        let m = store.list_device_meta_map()?;
+        Ok::<_, String>((d, m))
+    })
+    .await
+    {
+        Ok(Ok(v)) => v,
         Ok(Err(e)) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let ap_snap: ApSnapshot = st
+        .ap_state
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let ap_online = ap_snap.status.as_ref().map(|s| s.ok).unwrap_or(false);
+
+    let make_view = |mac: String, ip: String, hostname: String, last_seen: u64| -> DeviceView {
+        let clean_host = if hostname == "*" { String::new() } else { hostname };
+        let vendor = lookup_vendor(&mac);
+        let randomized = is_randomized_mac(&mac);
+        let meta = meta_map.get(&mac);
+        let alias = meta.map(|m| m.alias.clone()).unwrap_or_default();
+        let notes = meta.map(|m| m.notes.clone()).unwrap_or_default();
+        let category = meta
+            .filter(|m| !m.category.is_empty())
+            .map(|m| m.category.clone())
+            .unwrap_or_else(|| {
+                let name = if !alias.is_empty() { &alias } else { &clean_host };
+                infer_category(name, &vendor).to_string()
+            });
+        let wifi = ap_snap.stations.get(&mac);
+        let connection = if let Some(w) = wifi {
+            w.band.clone()
+        } else if ap_online {
+            "Wired".to_string()
+        } else {
+            String::new()
+        };
+        DeviceView {
+            paused: paused.contains(&mac),
+            mac,
+            ip,
+            hostname: clean_host,
+            alias,
+            category,
+            notes,
+            vendor,
+            randomized_mac: randomized,
+            connection,
+            signal_dbm: wifi.map(|w| w.signal_dbm),
+            rx_mbps: wifi.map(|w| w.rx_mbps),
+            tx_mbps: wifi.map(|w| w.tx_mbps),
+            last_seen,
+        }
     };
 
     let mut by_mac: HashMap<String, DeviceView> = HashMap::new();
     for d in stored {
         let mac = d.mac.to_lowercase();
-        by_mac.insert(
-            mac.clone(),
-            DeviceView {
-                paused: paused.contains(&mac),
-                mac,
-                ip: d.ip,
-                hostname: d.hostname,
-                last_seen: d.last_seen,
-            },
-        );
+        by_mac.insert(mac.clone(), make_view(mac, d.ip, d.hostname, d.last_seen));
     }
     for l in dns::read_leases(&st.state_dir) {
         let mac = l.mac.to_lowercase();
-        by_mac.entry(mac.clone()).or_insert(DeviceView {
-            paused: paused.contains(&mac),
-            mac,
-            ip: l.ip,
-            hostname: l.hostname,
-            last_seen: l.expires_unix,
-        });
+        by_mac
+            .entry(mac.clone())
+            .or_insert_with(|| make_view(mac, l.ip, l.hostname, l.expires_unix));
     }
     let mut list: Vec<DeviceView> = by_mac.into_values().collect();
     list.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.ip.cmp(&b.ip)));
     Json(list).into_response()
+}
+
+#[derive(Deserialize)]
+struct DeviceMetaPayload {
+    #[serde(default)]
+    alias: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    notes: String,
+}
+
+async fn put_device_meta(
+    State(st): State<AppState>,
+    AxumPath(mac): AxumPath<String>,
+    Json(body): Json<DeviceMetaPayload>,
+) -> Response {
+    let mac = mac.trim().to_ascii_lowercase();
+    if let Err(e) = validate_mac(&mac) {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    let allowed_cats = ["", "infra", "computer", "phone", "iot", "console", "media", "guest", "other"];
+    let cat = body.category.trim().to_ascii_lowercase();
+    if !allowed_cats.contains(&cat.as_str()) {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid category");
+    }
+    let alias = body.alias.trim().chars().take(64).collect::<String>();
+    let notes = body.notes.trim().chars().take(256).collect::<String>();
+    let store = Arc::clone(&st.store);
+    let mac_clone = mac.clone();
+    let alias_clone = alias.clone();
+    let cat_clone = cat.clone();
+    match tokio::task::spawn_blocking(move || store.upsert_device_meta(&mac_clone, &alias_clone, &cat_clone, &notes)).await {
+        Ok(Ok(meta)) => {
+            record_mutation(
+                &st,
+                "device_meta",
+                &mac,
+                &format!("alias='{}' category='{}'", alias, cat),
+            )
+            .await;
+            Json(meta).into_response()
+        }
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_device_detail(
+    State(st): State<AppState>,
+    AxumPath(ip): AxumPath<String>,
+) -> Response {
+    let ip = ip.trim().to_string();
+    if let Err(e) = validate_ipv4(&ip) {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    let store = Arc::clone(&st.store);
+    let ip_clone = ip.clone();
+    match tokio::task::spawn_blocking(move || {
+        let top_domains = store.list_top_domains_for_ip(&ip_clone, 30)?;
+        let recent_dns = store.list_dns_for_ip(&ip_clone, 60)?;
+        let recent_flows = store.list_flows_for_ip(&ip_clone, 60)?;
+        let recent_alerts = store.list_alerts_for_ip(&ip_clone, 30)?;
+        Ok::<_, String>((top_domains, recent_dns, recent_flows, recent_alerts))
+    })
+    .await
+    {
+        Ok(Ok((top_domains, recent_dns, recent_flows, recent_alerts))) => Json(serde_json::json!({
+            "ip": ip,
+            "top_domains": top_domains,
+            "recent_dns": recent_dns,
+            "recent_flows": recent_flows,
+            "recent_alerts": recent_alerts
+        }))
+        .into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 async fn post_pause_device(State(st): State<AppState>, AxumPath(mac): AxumPath<String>) -> Response {
@@ -1326,6 +1487,7 @@ mod tests {
             writer,
             engine,
             telemetry: Arc::new(TelemetryHub::new()),
+            ap_state: crate::ap::new_shared_ap_state(),
             events_tx,
             apply_lock: Arc::new(Mutex::new(())),
             dry_run: true,

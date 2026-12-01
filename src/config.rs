@@ -88,6 +88,41 @@ impl Default for SqmConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct ApConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_ap_ssh_user")]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_key: String,
+    #[serde(default = "default_ap_poll_secs")]
+    pub poll_interval_secs: u64,
+}
+
+fn default_ap_ssh_user() -> String {
+    "root".to_string()
+}
+
+fn default_ap_poll_secs() -> u64 {
+    15
+}
+
+impl Default for ApConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            ssh_user: default_ap_ssh_user(),
+            ssh_key: String::new(),
+            poll_interval_secs: default_ap_poll_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct FwConfig {
     pub interfaces: InterfacesConfig,
     pub dhcp: DhcpConfig,
@@ -95,6 +130,8 @@ pub struct FwConfig {
     pub ids: IdsConfig,
     #[serde(default)]
     pub sqm: SqmConfig,
+    #[serde(default)]
+    pub ap: ApConfig,
     #[serde(default)]
     pub blocked_ips: Vec<String>,
     #[serde(default)]
@@ -129,6 +166,7 @@ impl Default for FwConfig {
             },
             ids: IdsConfig::default(),
             sqm: SqmConfig::default(),
+            ap: ApConfig::default(),
             blocked_ips: Vec::new(),
             blocked_domains: Vec::new(),
             paused_macs: Vec::new(),

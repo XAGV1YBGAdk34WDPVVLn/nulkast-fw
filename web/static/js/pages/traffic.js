@@ -5,6 +5,13 @@ import { $, esc, fmtBytes, fmtTime, initShell, LiveStreamTable, toast } from '..
 const stream = new EventStream(['flow', 'rule']);
 let protoFilter = 'all';
 let queryFilter = '';
+let deviceByIp = {};
+
+function devLabel(ip) {
+  const d = deviceByIp[ip];
+  if (!d) return '';
+  return d.alias || d.hostname || '';
+}
 
 const table = new LiveStreamTable({
   tbody: $('flows-body'),
@@ -12,17 +19,20 @@ const table = new LiveStreamTable({
   matchesFilter: (f) => {
     if (protoFilter !== 'all' && f.proto !== protoFilter) return false;
     if (!queryFilter) return true;
-    const hay = `${f.proto} ${f.state} ${f.src_ip}:${f.src_port} ${f.dst_ip}:${f.dst_port}`.toLowerCase();
+    const d = deviceByIp[f.src_ip] || {};
+    const hay = `${f.proto} ${f.state} ${f.src_ip}:${f.src_port} ${f.dst_ip}:${f.dst_port} ${d.alias || ''} ${d.hostname || ''} ${d.category || ''} ${d.vendor || ''}`.toLowerCase();
     return hay.includes(queryFilter);
   },
   renderRow: (f) => {
     const tr = document.createElement('tr');
     const total = (f.bytes_orig || 0) + (f.bytes_reply || 0);
+    const lbl = devLabel(f.src_ip);
+    const srcCell = lbl ? `<strong>${esc(lbl)}</strong> <span class="muted">(${esc(f.src_ip)}:${esc(f.src_port)})</span>` : `${esc(f.src_ip)}:${esc(f.src_port)}`;
     tr.innerHTML = `
       <td class="mono">${fmtTime(f.ts)}</td>
       <td><span class="badge badge-info">${esc(f.proto)}</span></td>
       <td class="mono muted">${esc(f.state || 'ACTIVE')}</td>
-      <td class="mono">${esc(f.src_ip)}:${esc(f.src_port)}</td>
+      <td class="mono">${srcCell}</td>
       <td class="mono">${esc(f.dst_ip)}:${esc(f.dst_port)}</td>
       <td class="mono muted">${fmtBytes(f.bytes_orig)} / ${fmtBytes(f.bytes_reply)}</td>
       <td class="mono"><strong>${fmtBytes(total)}</strong></td>
@@ -77,7 +87,8 @@ stream.on('flow', (f) => table.push(f));
 async function init() {
   initShell('traffic', stream);
   try {
-    const flows = await api.flows(120);
+    const [devs, flows] = await Promise.all([api.devices().catch(() => []), api.flows(120)]);
+    deviceByIp = Object.fromEntries((devs || []).map((d) => [d.ip, d]));
     table.seed(flows);
   } catch (err) {
     toast('Load error: ' + err.message);
