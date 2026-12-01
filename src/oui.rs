@@ -73,9 +73,10 @@ fn oui_table(prefix: &str) -> Option<&'static str> {
         "70:08:10" | "98:59:7a" | "8c:c6:81" | "a4:5e:60" | "3c:22:fb" | "48:2c:a0" | "7c:2a:31" | "d4:3d:7e" => Some("Intel"),
         "b8:f8:62" | "a4:83:e7" | "f0:18:98" | "38:f9:d3" | "ac:de:48" | "d0:81:7a" | "88:66:5a" | "60:f8:1d" => Some("Apple"),
         // Phones / Appliances / TVs
-        "bc:45:5b" | "40:ca:63" | "5c:e7:53" | "cc:07:ab" | "84:25:db" | "f4:42:8f" | "a0:cc:2b" | "34:14:5f" => Some("Samsung"),
+        "bc:45:5b" | "40:ca:63" | "cc:07:ab" | "84:25:db" | "f4:42:8f" | "a0:cc:2b" | "34:14:5f" => Some("Samsung"),
         "a8:8c:3e" | "98:5f:d3" | "28:18:78" | "7c:1e:52" | "c8:3f:26" | "00:50:f2" => Some("Microsoft / Xbox"),
         // IoT / Printers / Smart Home
+        "5c:e7:53" => Some("Smart Home / IoT"),
         "10:5a:17" | "d8:f1:5b" | "7c:f6:66" | "50:8a:06" | "a0:92:08" => Some("Tuya / SmartLife"),
         "60:6d:c7" | "00:1b:a9" | "30:05:5c" | "b4:22:00" => Some("Brother"),
         "40:d1:33" | "24:6f:28" | "30:ae:a4" | "84:cc:a8" | "a4:cf:12" | "cc:50:e3" | "ec:62:60" => Some("Espressif / IoT"),
