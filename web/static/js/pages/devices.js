@@ -17,8 +17,8 @@ function displayName(d) {
 }
 
 function renderLinkCell(d) {
-  if (d.connection === '5 GHz' || d.connection === '2.4 GHz') {
-    const cls = d.connection === '5 GHz' ? 'badge-ok' : 'badge-info';
+  if (d.connection && d.connection.includes('GHz')) {
+    const cls = d.connection === '5 GHz' ? 'badge-ok' : d.connection.includes('IoT') ? 'badge-warn' : 'badge-info';
     const sig = d.signal_dbm != null ? ` ${d.signal_dbm} dBm` : '';
     const rate = d.tx_mbps ? ` · ${Math.round(d.tx_mbps)}M` : '';
     return `<span class="badge ${cls}">${esc(d.connection)}</span><div class="muted mono" style="font-size:0.78rem;">${esc(sig + rate)}</div>`;

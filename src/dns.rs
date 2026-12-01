@@ -37,6 +37,9 @@ pub fn render_dnsmasq_conf(cfg: &FwConfig, state_dir: &Path) -> Result<String, S
     for iface in &cfg.interfaces.lan {
         out.push_str(&format!("interface={}\n", iface));
     }
+    for v in &cfg.vlans {
+        out.push_str(&format!("interface={}\n", v.iface));
+    }
     if let Some(mgmt) = &cfg.interfaces.mgmt {
         out.push_str(&format!("interface={}\n", mgmt));
     }
@@ -49,6 +52,12 @@ pub fn render_dnsmasq_conf(cfg: &FwConfig, state_dir: &Path) -> Result<String, S
         out.push_str(&format!(
             "dhcp-range={},{},{}\n",
             cfg.dhcp.range_start, cfg.dhcp.range_end, cfg.dhcp.lease_time
+        ));
+    }
+    for v in &cfg.vlans {
+        out.push_str(&format!(
+            "dhcp-range=interface:{},{},{},{}\n",
+            v.iface, v.range_start, v.range_end, v.lease_time
         ));
     }
 

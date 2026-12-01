@@ -26,6 +26,34 @@ pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
 
+    let all_client_set = cfg
+        .interfaces
+        .lan
+        .iter()
+        .chain(cfg.vlans.iter().map(|v| &v.iface))
+        .map(|i| format!("\"{}\"", i))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut vlan_input_rules = String::new();
+    let mut vlan_forward_rules = String::new();
+    for v in &cfg.vlans {
+        vlan_input_rules.push_str(&format!(
+            "        iifname \"{}\" udp dport 67 accept comment \"vlan_{}_dhcp\"\n        iifname \"{}\" udp dport 53 accept comment \"vlan_{}_dns_udp\"\n        iifname \"{}\" tcp dport 53 accept comment \"vlan_{}_dns_tcp\"\n        iifname \"{}\" counter drop comment \"vlan_{}_input_drop\"\n",
+            v.iface, v.name, v.iface, v.name, v.iface, v.name, v.iface, v.name
+        ));
+        vlan_forward_rules.push_str(&format!(
+            "        iifname \"{}\" oifname \"{}\" counter accept comment \"vlan_{}_to_wan\"\n",
+            v.iface, wan, v.name
+        ));
+        if v.allow_lan_to_vlan {
+            vlan_forward_rules.push_str(&format!(
+                "        iifname {{ {} }} oifname \"{}\" counter accept comment \"lan_to_vlan_{}\"\n",
+                lan_set, v.iface, v.name
+            ));
+        }
+    }
+
     let blocked_ips_elems = if cfg.blocked_ips.is_empty() {
         String::new()
     } else {
@@ -68,7 +96,7 @@ pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
             format!("0-{}", cfg.ids.queues - 1)
         };
         format!(
-            "        iifname {{ {lan_set} }} oifname \"{wan}\" tcp flags & (fin|syn|rst|ack) == syn ct state new queue num {q_spec} bypass comment \"ids_syn_scan_inspect\"\n        iifname {{ {lan_set} }} oifname \"{wan}\" tcp dport 443 ct bytes < 8192 queue num {q_spec} bypass comment \"ids_tls_inspect\"\n        iifname {{ {lan_set} }} oifname \"{wan}\" udp dport 53 queue num {q_spec} bypass comment \"ids_dns_bypass_inspect\"\n"
+            "        iifname {{ {all_client_set} }} oifname \"{wan}\" tcp flags & (fin|syn|rst|ack) == syn ct state new queue num {q_spec} bypass comment \"ids_syn_scan_inspect\"\n        iifname {{ {all_client_set} }} oifname \"{wan}\" tcp dport 443 ct bytes < 8192 queue num {q_spec} bypass comment \"ids_tls_inspect\"\n        iifname {{ {all_client_set} }} oifname \"{wan}\" udp dport 53 queue num {q_spec} bypass comment \"ids_dns_bypass_inspect\"\n"
         )
     } else {
         String::new()
@@ -76,7 +104,7 @@ pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
 
     let dot_block_rules = if cfg.dhcp.block_dot {
         format!(
-            "        iifname {{ {lan_set} }} oifname \"{wan}\" tcp dport 853 counter reject with tcp reset comment \"dot_bypass_drop_tcp\"\n        iifname {{ {lan_set} }} oifname \"{wan}\" udp dport 853 counter reject with icmpx type port-unreachable comment \"dot_bypass_drop_udp\"\n"
+            "        iifname {{ {all_client_set} }} oifname \"{wan}\" tcp dport 853 counter reject with tcp reset comment \"dot_bypass_drop_tcp\"\n        iifname {{ {all_client_set} }} oifname \"{wan}\" udp dport 853 counter reject with icmpx type port-unreachable comment \"dot_bypass_drop_udp\"\n"
         )
     } else {
         String::new()
@@ -86,8 +114,8 @@ pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
         format!(
             r#"    chain prerouting {{
         type nat hook prerouting priority -100; policy accept;
-        iifname {{ {lan_set} }} udp dport 53 counter redirect to :53 comment "transparent_dns_redirect_udp"
-        iifname {{ {lan_set} }} tcp dport 53 counter redirect to :53 comment "transparent_dns_redirect_tcp"
+        iifname {{ {all_client_set} }} udp dport 53 counter redirect to :53 comment "transparent_dns_redirect_udp"
+        iifname {{ {all_client_set} }} tcp dport 53 counter redirect to :53 comment "transparent_dns_redirect_tcp"
     }}
 "#
         )
@@ -122,7 +150,7 @@ table inet nulkast_fw {{
         ip protocol icmp accept
         ip6 nexthdr ipv6-icmp accept
 {mgmt_rule}        iifname {{ {lan_set} }} accept comment "trusted LAN to router"
-{wan_allowed}        counter comment "wan_input_dropped"
+{vlan_input_rules}{wan_allowed}        counter comment "wan_input_dropped"
     }}
 
     chain forward {{
@@ -130,13 +158,13 @@ table inet nulkast_fw {{
 
         ct state invalid drop
 
-        iifname {{ {lan_set} }} ether saddr @paused_macs counter drop comment "paused_device_drop"
+        iifname {{ {all_client_set} }} ether saddr @paused_macs counter drop comment "paused_device_drop"
         ip daddr @blocked_ips counter drop comment "blocked_dst_ip_drop"
         ip saddr @blocked_ips counter drop comment "blocked_src_ip_drop"
 {dot_block_rules}{ids_rules}
         ct state established,related accept
         iifname {{ {lan_set} }} oifname "{wan}" counter accept comment "lan_to_wan"
-        counter comment "forward_dropped"
+{vlan_forward_rules}        counter comment "forward_dropped"
     }}
 
     chain output {{
@@ -298,5 +326,29 @@ mod tests {
         assert!(nft_redir.contains("transparent_dns_redirect_tcp"));
         assert!(nft_redir.contains("dot_bypass_drop_tcp"));
         assert!(nft_redir.contains("dot_bypass_drop_udp"));
+    }
+
+    #[test]
+    fn renders_isolated_iot_vlan_rules() {
+        let mut cfg = FwConfig::default();
+        cfg.interfaces.wan = "wan0".into();
+        cfg.interfaces.lan = vec!["br0".into()];
+        cfg.dhcp.redirect_dns = true;
+        cfg.dhcp.block_dot = true;
+        cfg.vlans.push(crate::config::IsolatedVlanConfig {
+            name: "iot".into(),
+            iface: "br0.20".into(),
+            range_start: "10.100.20.50".into(),
+            range_end: "10.100.20.200".into(),
+            lease_time: "12h".into(),
+            allow_lan_to_vlan: true,
+        });
+        let rs = render_ruleset(&cfg).unwrap();
+        assert!(rs.contains("iifname \"br0.20\" udp dport 67 accept comment \"vlan_iot_dhcp\""));
+        assert!(rs.contains("iifname \"br0.20\" counter drop comment \"vlan_iot_input_drop\""));
+        assert!(rs.contains("iifname \"br0.20\" oifname \"wan0\" counter accept comment \"vlan_iot_to_wan\""));
+        assert!(rs.contains("iifname { \"br0\" } oifname \"br0.20\" counter accept comment \"lan_to_vlan_iot\""));
+        assert!(rs.contains("iifname { \"br0\", \"br0.20\" } udp dport 53 counter redirect to :53"));
+        assert!(!rs.contains("iifname \"br0.20\" oifname \"br0\""));
     }
 }

@@ -146,6 +146,11 @@ pub fn parse_ap_poll_output(host: &str, text: &str) -> ApSnapshot {
             current_mac = None;
             continue;
         }
+        if line == "BAND:2G-IOT" {
+            current_band = "2.4 GHz IoT";
+            current_mac = None;
+            continue;
+        }
 
         // Station header line: "70:08:10:A3:44:E0  -72 dBm / -92 dBm (SNR 20)  0 ms ago"
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -184,7 +189,7 @@ pub fn parse_ap_poll_output(host: &str, text: &str) -> ApSnapshot {
     }
 
     let clients_5g = stations.values().filter(|s| s.band == "5 GHz").count();
-    let clients_2g = stations.values().filter(|s| s.band == "2.4 GHz").count();
+    let clients_2g = stations.values().filter(|s| s.band.starts_with("2.4 GHz")).count();
 
     ApSnapshot {
         status: Some(ApStatus {

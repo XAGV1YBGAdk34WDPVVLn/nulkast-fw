@@ -121,6 +121,22 @@ impl Default for ApConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IsolatedVlanConfig {
+    pub name: String,
+    pub iface: String,
+    pub range_start: String,
+    pub range_end: String,
+    pub lease_time: String,
+    #[serde(default = "default_true")]
+    pub allow_lan_to_vlan: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FwConfig {
@@ -132,6 +148,8 @@ pub struct FwConfig {
     pub sqm: SqmConfig,
     #[serde(default)]
     pub ap: ApConfig,
+    #[serde(default)]
+    pub vlans: Vec<IsolatedVlanConfig>,
     #[serde(default)]
     pub blocked_ips: Vec<String>,
     #[serde(default)]
@@ -167,6 +185,7 @@ impl Default for FwConfig {
             ids: IdsConfig::default(),
             sqm: SqmConfig::default(),
             ap: ApConfig::default(),
+            vlans: Vec::new(),
             blocked_ips: Vec::new(),
             blocked_domains: Vec::new(),
             paused_macs: Vec::new(),
@@ -216,6 +235,20 @@ impl FwConfig {
         }
         if let Some(mgmt) = &self.interfaces.mgmt {
             validate_iface(mgmt)?;
+        }
+        for v in &self.vlans {
+            validate_iface(&v.iface)?;
+            if v.name.is_empty()
+                || v.name.len() > 24
+                || !v.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err(format!("invalid vlan name '{}'", v.name));
+            }
+            validate_ipv4(&v.range_start)?;
+            validate_ipv4(&v.range_end)?;
+            if v.iface == self.interfaces.wan || self.interfaces.lan.contains(&v.iface) {
+                return Err(format!("vlan iface '{}' overlaps wan or lan", v.iface));
+            }
         }
         for ip in &self.blocked_ips {
             validate_ipv4_or_cidr(ip)?;
