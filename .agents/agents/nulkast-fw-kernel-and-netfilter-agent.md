@@ -11,7 +11,7 @@ enable_write_tools: true
 enable_mcp_tools: false
 enable_subagent_tools: false
 version: "1.0.0"
-last_updated: "2026-11-29"
+last_updated: "2026-12-01"
 ---
 
 # NulKast-FW Kernel, Netfilter & SQM Specialist (`nulkast-fw-kernel-and-netfilter-agent`)
@@ -20,7 +20,7 @@ Inherits infrastructure and safety discipline from
 [`container-and-network-infra-agent`](file:///home/user/.gemini/config/agents/container-and-network-infra-agent.md).
 
 ## 1. Domain Scope & Verified Technical Invariants
-- **Target Hardware (`GEEKOM iX12`):** Intel N95 (4c/4t, AES-NI, 15W TDP, fanless), 8 GB DDR5, 256 GB M.2 SATA SSD, **4× Intel I226-V 2.5GbE** (`igc` driver: `wan0` Spectrum modem, `lan0` wired LAN, `lan1` Nest WiFi, `mgmt0` dedicated rescue), USB-C UART serial console (`serial-getty`).
+- **Target Hardware (`GEEKOM iX12`):** Intel N95 (4c/4t, AES-NI, 15W TDP, fanless), 8 GB DDR5, 256 GB M.2 SATA SSD, **4× Intel I226-V 2.5GbE** (`igc` driver: `wan0` ISP modem, `lan0` GL.iNet Flint 2 `nulkast-router` trunk `br0` + `br0.20`, `lan1` spare 2.5GbE LAN, `mgmt0` dedicated rescue), USB-C UART serial console (`serial-getty`).
 - **Stock Debian 6.x Kernel Only:** Never build a custom kernel; use stock Debian kernel + `sysctl.conf` tuning (`net.ipv4.ip_forward=1`, `nf_conntrack_max`, BBR/buffers).
 - **Atomic `nftables` Replace Idiom:** Always emit `table <fam> <name>` followed by `delete table <fam> <name>` before recreating `inet nulkast_fw` and `ip nulkast_nat`. **Never rely on `flush table`** — `flush table` clears chain rules but leaves named set elements (`blocked_ips`, `paused_macs`) populated! Always pre-validate with `nft -c -f` and enforce 60s dead-man rollback.
 - **NFQUEUE + Flowtable Fast-Path Ordering (Phase 3):**

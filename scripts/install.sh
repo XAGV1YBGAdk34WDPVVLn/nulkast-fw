@@ -54,7 +54,7 @@ Modes:
 Options (for --activate):
   --wan-mac <aa:bb:...>  Explicit MAC for wan0 (Spectrum modem)
   --lan0-mac <mac>       Explicit MAC for lan0 (Wired LAN switch, bridged into br0)
-  --lan1-mac <mac>       Explicit MAC for lan1 (Nest WiFi, bridged into br0)
+  --lan1-mac <mac>       Explicit MAC for lan1 (Wi-Fi AP trunk / secondary LAN, bridged into br0)
   --mgmt-mac <mac>       Explicit MAC for mgmt0 (Dedicated rescue port)
   --lan-cidr <cidr>      LAN bridge IP/prefix (default: 10.100.0.1/24)
   --dhcp-start <ip>      DHCP pool start (default: 10.100.0.50)
@@ -665,7 +665,7 @@ PermanentMACAddress=${LAN1_MAC}
 
 [Link]
 Name=lan1
-Description=Nest WiFi LAN Port
+Description=Wi-Fi AP Trunk / Secondary LAN Port
 "
   fi
   if [[ -n "$MGMT_MAC" ]]; then

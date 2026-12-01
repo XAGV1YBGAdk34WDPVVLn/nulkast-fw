@@ -17,4 +17,4 @@ description: >-
 5. **DOCSIS SQM (`tc sch_cake`, Phase 4):**
    - Egress: `tc qdisc replace dev $WAN root cake bandwidth ${UL}mbit docsis dual-srchost nat diffserv4`
    - Ingress (via `ifb-dl`): `tc qdisc replace dev ifb-dl root cake bandwidth ${DL}mbit docsis dual-dsthost ingress diffserv4`
-6. **GEEKOM iX12 Hardware Target:** Stock minimal Debian 6.x (never custom kernel), 4× Intel I226-V (`igc`: `wan0`, `lan0`, `lan1` Nest WiFi, `mgmt0` rescue), USB-C UART serial console enabled.
+6. **GEEKOM iX12 Hardware Target:** Stock minimal Debian 13 (never custom kernel), 4× Intel I226-V (`igc`: `wan0`, `lan0` GL.iNet Flint 2 `nulkast-router` 2.5GbE trunk for `br0` + VLAN 20 `br0.20`, `lan1` spare 2.5GbE LAN, `mgmt0` rescue), USB-C UART serial console enabled.

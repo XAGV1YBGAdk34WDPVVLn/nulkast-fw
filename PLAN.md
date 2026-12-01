@@ -26,7 +26,7 @@
 | Hardware Spec | How NulKast-FW Uses It |
 | :--- | :--- |
 | **Intel N95 (4c/4t, AES-NI, 15W TDP)** | Multi-queue `NFQUEUE` across 4 cores + TLS fast-path offload → 1 Gbps line-rate without heating up the fanless chassis |
-| **4× Intel I226-V 2.5GbE** (`igc` driver) | `eth0` (`wan0`) → Spectrum DOCSIS 3.1 Modem (full ~1.15 Gbps) · `eth1` (`lan0`) → Wired LAN / Switch · `eth2` (`lan1`) → Nest WiFi · `eth3` (`mgmt0`) → Dedicated rescue/admin port |
+| **4× Intel I226-V 2.5GbE** (`igc` driver) | `wan0` → ISP DOCSIS 3.1 Modem (full ~1.15 Gbps) · `lan0` → GL.iNet Flint 2 Dumb AP (`nulkast-router`, `br0` + VLAN 20 trunk) · `lan1` → Spare 2.5GbE LAN · `mgmt0` → Dedicated rescue/admin port |
 | **8 GB DDR5-4800** | Huge headroom — our Rust daemon + `dnsmasq` + SQLite uses < 150 MB total (leaving > 7 GB free for kernel buffers & page cache) |
 | **256 GB M.2 SATA SSD** | Write-friendly SQLite WAL + batched flushes + retention pruning to maximize SSD longevity |
 | **USB-C UART Serial Console** | Enabled in Debian `install.sh` (`serial-getty`) as a physical hardware backdoor if SSH/firewall rules are ever misconfigured |
@@ -109,12 +109,18 @@
 - [x] Headless unattended Debian 13 UEFI+BIOS ISO builder (`iso/build_iso.sh`, `iso/preseed.cfg.tmpl`, `iso/test_iso_qemu.sh` — verified end-to-end in QEMU/KVM OVMF) + safe Windows raw USB flasher (`scripts/win-flash-usb.ps1`)
 - [x] Spectrum 2-box cutover runbook (`scripts/cutover-runbook.md`: remove Spectrum router, 30s modem power-cycle, plug `wan0` into modem, `lan0` into wired LAN, `lan1` into Nest WiFi, `mgmt0` reserved for rescue)
 
+- [x] **Phase 6 — Dumb AP Companion (`nulkast-router`), Device Introspection & IoT VLAN 20:**
+  - Replaced double-NAT mesh with **GL.iNet Flint 2 (`GL-MT6000`)** running custom OpenWrt `25.12.6` Pure L2 Dumb AP (`10.100.0.2`, 2.5GbE uplink) so every device is tracked individually by real IP & MAC
+  - Offline MAC OUI vendor lookup & private MAC detection (`src/oui.rs`), SQLite `device_meta` aliases/tags (`PUT /api/v1/devices/:mac/meta`), Per-Device Inspector (`GET /api/v1/devices/:ip/detail`), and `GET /api/v1/export?table=devices` for `nulkast-fw-analytics`
+  - Optional fail-open read-only AP telemetry poller (`src/ap.rs`, least-privilege `command="/usr/sbin/ap-telemetry"`)
+  - Native isolated `[[vlans]]` support (`br0.20` IoT VLAN `10.100.20.0/24` — WAN-only + DoT/IDS/sinkhole enforced, blocked from Main LAN & firewall UI)
+  - Encrypted upstream DoT via `unbound` solo on `127.0.0.53:53` (`stubby` purged, LLMNR disabled)
+
 ---
 
 ## 5. Explicitly Deferred (Not in v1)
 - WireGuard VPN
-- VLANs / IoT isolation (revisit only if/when replacing Nest WiFi with VLAN-capable APs)
-- GeoIP country blocking
+- GeoIP country blocking (in-kernel; handled offline in `nulkast-fw-analytics`)
 - CrowdSec agent integration
 
 ---

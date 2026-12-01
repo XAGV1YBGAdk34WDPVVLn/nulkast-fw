@@ -11,33 +11,38 @@
 | Chassis Label | Pinned Linux Name | PCI Bus Slot | Driver / FW | Verified MAC Address | Role & Subnet |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **LAN 1** | **`wan0`** | `0000:20:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:01` | **ISP Modem** (DHCPv4 client, RouteMetric 10) |
-| **LAN 2** | **`lan0`** | `0000:21:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:02` | **Wired LAN / Switch** (bridged into `br0`, `10.100.0.1/24`) |
-| **LAN 3** | **`lan1`** | `0000:22:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:03` | **Wi-Fi AP / Mesh Primary** (bridged into `br0`, `10.100.0.1/24`) |
+| **LAN 2** | **`lan0`** | `0000:21:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:02` | **Primary 2.5GbE LAN / AP Trunk** (bridged into `br0` `10.100.0.1/24` + tagged `br0.20` IoT VLAN `10.100.20.1/24`) |
+| **LAN 3** | **`lan1`** | `0000:22:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:03` | **Secondary 2.5GbE LAN / AP Trunk** (bridged into `br0` + `br0.20`) |
 | **LAN 4** | **`mgmt0`** | `0000:23:00.0` | `igc` (`2029:88b6`) | `xx:xx:xx:xx:xx:04` | **Dedicated Rescue / Admin Port** (static `192.168.99.1/24`, always allowed in `nftables`) |
 
 - All 4 ports are **Intel I226-V 2.5GbE** (`8086:125c` rev 04), 4.0 Gb/s PCIe x1 each, **4 combined RSS queues** (1:1 matched to the 4 Intel N95 cores), **EEE disabled**.
-- Persistent MAC pinning lives in `/etc/systemd/network/10-wan0.link` through `13-mgmt0.link`.
+- Persistent MAC pinning lives in `/etc/systemd/network/10-wan0.link` through `13-mgmt0.link`; VLAN 20 (`br0.20`, `10.100.20.1/24`) lives in `25-br0.20.{netdev,network}`.
 
 ---
 
 ## 2. Network Topology
 
 ```text
-[Spectrum DOCSIS 3.1 Modem]
+[ISP DOCSIS 3.1 Modem]
             │
-            ▼ (LAN 1 = wan0, DHCPv4 public IP)
-┌──────────────────────────────────────────────────────┐
-│              GEEKOM iX12 (nulkast-fw)                │
-│  br0 = lan0 + lan1 (10.100.0.1/24, DHCP .50-.200)    │
-│  Web UI / API : http://10.100.0.1:8265               │
-│  SSH (key-only): ssh nulkast@10.100.0.1              │
-└───────┬───────────────────────┬──────────────────────┘
-        │                       │                    │
-  (LAN 2 = lan0)          (LAN 3 = lan1)       (LAN 4 = mgmt0)
-        │                       │               192.168.99.1/24
-        ▼                       ▼               (Direct Rescue)
- [Wired Switch / LAN]    [Wi-Fi AP / Mesh]
-  10.100.0.x             (10.100.0.x or AP subnet)
+            ▼ (LAN 1 = wan0, DHCPv4 public IP, tc CAKE DOCSIS SQM)
+┌────────────────────────────────────────────────────────────────┐
+│                  GEEKOM iX12 (nulkast-fw)                      │
+│  br0    = lan0 + lan1 (10.100.0.1/24, DHCP .50-.200, Main LAN) │
+│  br0.20 = VLAN 20 IoT (10.100.20.1/24, DHCP .50-.200, Isolated)│
+│  DNS    = dnsmasq (:53) -> unbound (127.0.0.53 DoT @853)       │
+│  Web UI : http://10.100.0.1:8265 (fw.lan:8265)                 │
+│  SSH    : ssh nulkast@10.100.0.1 (key-only)                    │
+└───────┬───────────────────────┬────────────────────────┬───────┘
+        │                       │                        │
+  (LAN 2 = lan0, 2.5GbE)  (LAN 3 = lan1)           (LAN 4 = mgmt0)
+        │                       │                   192.168.99.1/24
+        ▼                       ▼                   (Direct Rescue)
+ [GL.iNet Flint 2 AP]    [Spare 2.5GbE LAN]
+  nulkast-router (10.100.0.2 / router.lan)
+  Pure L2 Dumb AP + 6-Port 2.5GbE Switch
+  - Untagged br-lan -> Main Wi-Fi 6 (WPA2/WPA3)
+  - Tagged eth1.20  -> Isolated 2.4 GHz IoT SSID
 ```
 
 ---
