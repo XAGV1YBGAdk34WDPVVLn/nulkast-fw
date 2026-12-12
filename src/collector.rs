@@ -1,14 +1,98 @@
 use crate::api::WsEvent;
 use crate::config::FwConfig;
 use crate::dns;
+use crate::peers::is_private_ipv4;
 use crate::store::{now_unix, NewDnsQuery, NewFlow, StoreEvent, StoreWriter};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct DeviceLiveRate {
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub active_flows: u64,
+    pub updated_ts: u64,
+}
+
+pub type SharedDeviceRates = Arc<RwLock<HashMap<String, DeviceLiveRate>>>;
+
+pub fn new_shared_device_rates() -> SharedDeviceRates {
+    Arc::new(RwLock::new(HashMap::new()))
+}
+
+/// Compute per-LAN-device live WAN Rx/Tx rates (bits/sec) by diffing conntrack flow byte counters
+/// across consecutive 2s collector ticks. Zero extra syscalls or DB writes.
+pub fn compute_device_rates(
+    flows: &[NewFlow],
+    prev_flows: &HashMap<String, (u64, u64)>,
+    dt_secs: f64,
+    ts: u64,
+) -> (HashMap<String, DeviceLiveRate>, HashMap<String, (u64, u64)>) {
+    let dt = dt_secs.max(0.25);
+    let has_prev = !prev_flows.is_empty();
+    let mut next_flows: HashMap<String, (u64, u64)> = HashMap::with_capacity(flows.len());
+    // ip -> (delta_rx_bytes, delta_tx_bytes, active_flows)
+    let mut agg: HashMap<String, (u64, u64, u64)> = HashMap::new();
+
+    for f in flows {
+        let key = format!(
+            "{}:{}:{}:{}:{}",
+            f.proto, f.src_ip, f.src_port, f.dst_ip, f.dst_port
+        );
+        let (d_orig, d_reply) = if has_prev {
+            match prev_flows.get(&key) {
+                Some((po, pr)) => (
+                    f.bytes_orig.saturating_sub(*po),
+                    f.bytes_reply.saturating_sub(*pr),
+                ),
+                None => (f.bytes_orig, f.bytes_reply),
+            }
+        } else {
+            (0, 0)
+        };
+        next_flows.insert(key, (f.bytes_orig, f.bytes_reply));
+
+        let src_priv = is_private_ipv4(&f.src_ip);
+        let dst_priv = is_private_ipv4(&f.dst_ip);
+        if src_priv && !dst_priv {
+            let e = agg.entry(f.src_ip.clone()).or_insert((0, 0, 0));
+            e.0 = e.0.saturating_add(d_reply); // WAN reply -> LAN device download (Rx)
+            e.1 = e.1.saturating_add(d_orig);  // LAN orig -> WAN upload (Tx)
+            e.2 += 1;
+        } else if !src_priv && dst_priv {
+            let e = agg.entry(f.dst_ip.clone()).or_insert((0, 0, 0));
+            e.0 = e.0.saturating_add(d_orig);
+            e.1 = e.1.saturating_add(d_reply);
+            e.2 += 1;
+        }
+    }
+
+    let rates = agg
+        .into_iter()
+        .map(|(ip, (rx_b, tx_b, active_flows))| {
+            let rx_bps = ((rx_b as f64) * 8.0 / dt).round() as u64;
+            let tx_bps = ((tx_b as f64) * 8.0 / dt).round() as u64;
+            (
+                ip,
+                DeviceLiveRate {
+                    rx_bps,
+                    tx_bps,
+                    active_flows,
+                    updated_ts: ts,
+                },
+            )
+        })
+        .collect();
+
+    (rates, next_flows)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedNeighbor {
@@ -199,6 +283,7 @@ pub fn spawn_collectors(
     state_dir: PathBuf,
     writer: StoreWriter,
     events_tx: broadcast::Sender<WsEvent>,
+    device_rates: SharedDeviceRates,
 ) {
     // 1. Device + Flow collector (every 2 seconds; DB writes throttled to avoid row bloat)
     let cfg_path_1 = config_path.clone();
@@ -208,6 +293,8 @@ pub fn spawn_collectors(
     tokio::spawn(async move {
         // Key -> (bytes_orig, bytes_reply, last_recorded_ts, last_state)
         let mut seen_flows: HashMap<String, (u64, u64, u64, String)> = HashMap::new();
+        let mut prev_rate_flows: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut prev_rate_at = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
             tick.tick().await;
@@ -269,6 +356,16 @@ pub fn spawn_collectors(
             })
             .await
             .unwrap_or_default();
+
+            let now_inst = Instant::now();
+            let dt = now_inst.duration_since(prev_rate_at).as_secs_f64();
+            prev_rate_at = now_inst;
+            let (next_rates, next_rate_flows) =
+                compute_device_rates(&flows, &prev_rate_flows, dt, ts);
+            prev_rate_flows = next_rate_flows;
+            if let Ok(mut guard) = device_rates.write() {
+                *guard = next_rates;
+            }
 
             for f in flows {
                 let key = format!(
@@ -459,5 +556,36 @@ mod tests {
         assert_eq!(lines3, vec!["rotated1".to_string()]);
         assert_eq!(off3, "rotated1\n".len() as u64);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn computes_per_device_live_wan_rates_from_conntrack_deltas() {
+        let f1 = NewFlow {
+            ts: 100,
+            proto: "tcp".into(),
+            src_ip: "10.100.0.102".into(),
+            src_port: 50000,
+            dst_ip: "1.1.1.1".into(),
+            dst_port: 443,
+            bytes_orig: 1000,
+            bytes_reply: 10_000,
+            state: "ESTABLISHED".into(),
+        };
+        // First tick seeds counters without spiking
+        let (rates1, prev1) = compute_device_rates(&[f1.clone()], &HashMap::new(), 2.0, 100);
+        assert_eq!(rates1["10.100.0.102"].rx_bps, 0);
+        assert_eq!(rates1["10.100.0.102"].tx_bps, 0);
+
+        // Second tick: +250_000 bytes download (1 Mbps over 2s), +25_000 bytes upload (100 Kbps over 2s)
+        let f2 = NewFlow {
+            bytes_orig: 26_000,
+            bytes_reply: 260_000,
+            ts: 102,
+            ..f1
+        };
+        let (rates2, _) = compute_device_rates(&[f2], &prev1, 2.0, 102);
+        assert_eq!(rates2["10.100.0.102"].rx_bps, 1_000_000);
+        assert_eq!(rates2["10.100.0.102"].tx_bps, 100_000);
+        assert_eq!(rates2["10.100.0.102"].active_flows, 1);
     }
 }

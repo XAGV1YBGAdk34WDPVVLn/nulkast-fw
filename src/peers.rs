@@ -1,5 +1,5 @@
 use crate::ap::{ApSnapshot, ApStatus, SharedApState};
-use crate::collector::parse_conntrack_line;
+use crate::collector::{parse_conntrack_line, DeviceLiveRate, SharedDeviceRates};
 use crate::config::FwConfig;
 use crate::oui::{infer_category, is_randomized_mac, lookup_vendor};
 use crate::store::{now_unix, Store};
@@ -27,6 +27,8 @@ pub struct InsideDevice {
     pub active_flows: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
+    pub live_rx_bps: u64,
+    pub live_tx_bps: u64,
     pub last_seen: u64,
 }
 
@@ -259,6 +261,7 @@ pub fn collect_network_peers(
     cfg: &FwConfig,
     store: &Store,
     ap_state: Option<&SharedApState>,
+    device_rates: Option<&SharedDeviceRates>,
     dry_run: bool,
 ) -> NetworkPeersSnapshot {
     let ts = now_unix();
@@ -267,6 +270,9 @@ pub fn collect_network_peers(
     let meta_map = store.list_device_meta_map().unwrap_or_default();
     let ap_snap: ApSnapshot = ap_state
         .and_then(|s| s.read().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let rates_snap: HashMap<String, DeviceLiveRate> = device_rates
+        .and_then(|r| r.read().ok().map(|g| g.clone()))
         .unwrap_or_default();
     let ap_online = ap_snap.status.as_ref().map(|s| s.ok).unwrap_or(false);
 
@@ -336,6 +342,11 @@ pub fn collect_network_peers(
                         last_seen: u64|
      -> InsideDevice {
         let (flows, tx, rx) = inside_stats.get(&ip).copied().unwrap_or((0, 0, 0));
+        let (live_rx_bps, live_tx_bps) = rates_snap
+            .get(&ip)
+            .filter(|r| ts.saturating_sub(r.updated_ts) <= 10)
+            .map(|r| (r.rx_bps, r.tx_bps))
+            .unwrap_or((0, 0));
         let clean_host = if hostname == "*" { String::new() } else { hostname };
         let vendor = lookup_vendor(&mac);
         let randomized = is_randomized_mac(&mac);
@@ -376,6 +387,8 @@ pub fn collect_network_peers(
             active_flows: flows,
             bytes_tx: tx,
             bytes_rx: rx,
+            live_rx_bps,
+            live_tx_bps,
             last_seen,
         }
     };
@@ -404,8 +417,9 @@ pub fn collect_network_peers(
 
     let mut inside: Vec<InsideDevice> = inside_by_mac.into_values().collect();
     inside.sort_by(|a, b| {
-        b.active_flows
-            .cmp(&a.active_flows)
+        (b.live_rx_bps + b.live_tx_bps)
+            .cmp(&(a.live_rx_bps + a.live_tx_bps))
+            .then_with(|| b.active_flows.cmp(&a.active_flows))
             .then_with(|| a.ip.cmp(&b.ip))
     });
 

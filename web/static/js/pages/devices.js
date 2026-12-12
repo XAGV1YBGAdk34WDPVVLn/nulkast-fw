@@ -1,6 +1,6 @@
 import { api } from '../core/api.js';
 import { EventStream } from '../core/ws.js';
-import { $, esc, fmtBytes, initShell, toast } from '../core/ui.js';
+import { $, esc, fmtBps, fmtBytes, initShell, toast } from '../core/ui.js';
 
 const stream = new EventStream(['rule']);
 let snapshot = { inside: [], wan_neighbors: [], outside_peers: [], wan_drops: {}, wan_iface: 'wan0', ap_status: null };
@@ -90,6 +90,9 @@ function render() {
       </td>
       <td>${renderLinkCell(d)}</td>
       <td class="mono">${d.active_flows}</td>
+      <td class="mono">${(d.live_rx_bps || d.live_tx_bps)
+        ? `<span style="${d.live_rx_bps >= 500_000 ? 'color:var(--rx);font-weight:700;' : ''}">${fmtBps(d.live_rx_bps)}</span> / <span style="${d.live_tx_bps >= 500_000 ? 'color:var(--tx);font-weight:700;' : ''}">${fmtBps(d.live_tx_bps)}</span>`
+        : '<span class="muted">idle</span>'}</td>
       <td class="mono">${fmtBytes(d.bytes_tx)} / ${fmtBytes(d.bytes_rx)}</td>
       <td><span class="badge ${d.paused ? 'badge-danger' : 'badge-ok'}">${d.paused ? 'paused' : 'active'}</span></td>
       <td style="white-space:nowrap;">
@@ -100,7 +103,7 @@ function render() {
         </button>
       </td>
     </tr>`;
-  }).join('') || '<tr><td colspan="7" class="empty-row">No matching inside devices</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="empty-row">No matching inside devices</td></tr>';
 
   // Outside remote peers
   const fOutside = outside.filter((p) => {

@@ -1,4 +1,5 @@
 use crate::ap::{ApSnapshot, SharedApState};
+use crate::collector::SharedDeviceRates;
 use crate::config::{
     validate_domain, validate_ipv4, validate_ipv4_or_cidr, validate_mac, validate_proto,
     AllowedPort, FwConfig,
@@ -57,6 +58,7 @@ pub struct AppState {
     pub engine: SharedRuleEngine,
     pub telemetry: Arc<TelemetryHub>,
     pub ap_state: SharedApState,
+    pub device_rates: SharedDeviceRates,
     pub events_tx: broadcast::Sender<WsEvent>,
     pub apply_lock: Arc<Mutex<()>>,
     pub dry_run: bool,
@@ -79,6 +81,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/health", get(get_health))
         .route("/api/v1/status", get(get_status))
         .route("/api/v1/telemetry", get(get_telemetry))
+        .route("/api/v1/bandwidth/top", get(get_bandwidth_top))
         .route("/api/v1/network/peers", get(get_network_peers))
         .route("/api/v1/services", get(get_services))
         .route("/api/v1/blocked", get(get_blocked))
@@ -123,6 +126,109 @@ async fn get_telemetry(State(st): State<AppState>) -> impl IntoResponse {
     Json(st.telemetry.snapshot_with_history())
 }
 
+#[derive(Serialize)]
+struct TopBandwidthDevice {
+    ip: String,
+    mac: String,
+    name: String,
+    category: String,
+    rx_bps: u64,
+    tx_bps: u64,
+    active_flows: u64,
+    paused: bool,
+}
+
+#[derive(Serialize)]
+struct TopBandwidthResponse {
+    ts: u64,
+    total_rx_bps: u64,
+    total_tx_bps: u64,
+    devices: Vec<TopBandwidthDevice>,
+}
+
+async fn get_bandwidth_top(State(st): State<AppState>) -> Response {
+    let ts = now_unix();
+    let cfg = FwConfig::load(&st.config_path).ok();
+    let paused: HashSet<String> = cfg
+        .map(|c| c.paused_macs.into_iter().map(|m| m.to_lowercase()).collect())
+        .unwrap_or_default();
+    let rates = st
+        .device_rates
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let stored = st.store.list_devices(512).unwrap_or_default();
+    let meta_map = st.store.list_device_meta_map().unwrap_or_default();
+
+    let mut by_ip: HashMap<String, (String, String)> = HashMap::new();
+    for d in stored {
+        by_ip.insert(d.ip, (d.mac.to_lowercase(), d.hostname));
+    }
+
+    let mut total_rx_bps = 0u64;
+    let mut total_tx_bps = 0u64;
+    let mut devices: Vec<TopBandwidthDevice> = Vec::new();
+    for (ip, r) in rates {
+        if ts.saturating_sub(r.updated_ts) > 10 {
+            continue;
+        }
+        total_rx_bps = total_rx_bps.saturating_add(r.rx_bps);
+        total_tx_bps = total_tx_bps.saturating_add(r.tx_bps);
+        if r.rx_bps == 0 && r.tx_bps == 0 {
+            continue;
+        }
+        let (mac, raw_host) = by_ip.get(&ip).cloned().unwrap_or_default();
+        let clean_host = if raw_host == "*" { String::new() } else { raw_host };
+        let vendor = if mac.is_empty() { String::new() } else { lookup_vendor(&mac) };
+        let meta = meta_map.get(&mac);
+        let alias = meta.map(|m| m.alias.clone()).unwrap_or_default();
+        let category = meta
+            .filter(|m| !m.category.is_empty())
+            .map(|m| m.category.clone())
+            .unwrap_or_else(|| {
+                let n = if !alias.is_empty() { &alias } else { &clean_host };
+                infer_category(n, &vendor).to_string()
+            });
+        let name = if !alias.is_empty() {
+            alias
+        } else if !clean_host.is_empty() {
+            clean_host
+        } else if !vendor.is_empty() {
+            vendor
+        } else {
+            ip.clone()
+        };
+        let is_paused = !mac.is_empty() && paused.contains(&mac);
+        devices.push(TopBandwidthDevice {
+            ip,
+            mac,
+            name,
+            category,
+            rx_bps: r.rx_bps,
+            tx_bps: r.tx_bps,
+            active_flows: r.active_flows,
+            paused: is_paused,
+        });
+    }
+
+    devices.sort_by(|a, b| {
+        (b.rx_bps + b.tx_bps)
+            .cmp(&(a.rx_bps + a.tx_bps))
+            .then_with(|| b.active_flows.cmp(&a.active_flows))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    devices.truncate(12);
+
+    Json(TopBandwidthResponse {
+        ts,
+        total_rx_bps,
+        total_tx_bps,
+        devices,
+    })
+    .into_response()
+}
+
 async fn get_network_peers(State(st): State<AppState>) -> Response {
     let cfg = match FwConfig::load(&st.config_path) {
         Ok(c) => c,
@@ -130,9 +236,16 @@ async fn get_network_peers(State(st): State<AppState>) -> Response {
     };
     let store = Arc::clone(&st.store);
     let ap_state = Arc::clone(&st.ap_state);
+    let device_rates = Arc::clone(&st.device_rates);
     let dry_run = st.dry_run;
     match tokio::task::spawn_blocking(move || {
-        crate::peers::collect_network_peers(&cfg, &store, Some(&ap_state), dry_run)
+        crate::peers::collect_network_peers(
+            &cfg,
+            &store,
+            Some(&ap_state),
+            Some(&device_rates),
+            dry_run,
+        )
     })
     .await
     {
@@ -237,9 +350,16 @@ async fn get_export(State(st): State<AppState>, Query(q): Query<ExportQuery>) ->
                 Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
             };
             let ap_state = Arc::clone(&st.ap_state);
+            let device_rates = Arc::clone(&st.device_rates);
             let dry_run = st.dry_run;
             match tokio::task::spawn_blocking(move || {
-                crate::peers::collect_network_peers(&cfg, &store, Some(&ap_state), dry_run)
+                crate::peers::collect_network_peers(
+                    &cfg,
+                    &store,
+                    Some(&ap_state),
+                    Some(&device_rates),
+                    dry_run,
+                )
             })
             .await
             {
@@ -1488,6 +1608,7 @@ mod tests {
             engine,
             telemetry: Arc::new(TelemetryHub::new()),
             ap_state: crate::ap::new_shared_ap_state(),
+            device_rates: crate::collector::new_shared_device_rates(),
             events_tx,
             apply_lock: Arc::new(Mutex::new(())),
             dry_run: true,

@@ -22,6 +22,7 @@ export const api = {
 
   status: (s) => apiRequest('GET', '/status', undefined, s),
   telemetry: (s) => apiRequest('GET', '/telemetry', undefined, s),
+  bandwidthTop: (s) => apiRequest('GET', '/bandwidth/top', undefined, s),
   networkPeers: (s) => apiRequest('GET', '/network/peers', undefined, s),
   services: (s) => apiRequest('GET', '/services', undefined, s),
   blocked: (s) => apiRequest('GET', '/blocked', undefined, s),

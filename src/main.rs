@@ -378,6 +378,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     );
                 }
                 let engine = Arc::new(std::sync::RwLock::new(engine_inner));
+                let device_rates = nulkast_fw::collector::new_shared_device_rates();
 
                 if !dry_run {
                     spawn_telemetry(
@@ -390,6 +391,7 @@ fn run(cli: Cli) -> Result<(), String> {
                         cli.state_dir.clone(),
                         writer.clone(),
                         events_tx.clone(),
+                        Arc::clone(&device_rates),
                     );
                     if cfg.ids.enabled {
                         spawn_nfqueue_workers(
@@ -414,6 +416,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     engine,
                     telemetry,
                     ap_state,
+                    device_rates,
                     events_tx,
                     apply_lock: Arc::new(tokio::sync::Mutex::new(())),
                     dry_run,

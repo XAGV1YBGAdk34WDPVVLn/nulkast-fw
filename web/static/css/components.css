@@ -186,6 +186,64 @@ th {
   background: var(--panel);
 }
 
+th[aria-sort] {
+  user-select: none;
+}
+
+.sort-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sort-btn:hover {
+  color: var(--text);
+}
+
+.sort-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: 3px;
+}
+
+th[aria-sort="ascending"] .sort-btn,
+th[aria-sort="descending"] .sort-btn {
+  color: var(--text);
+}
+
+.sort-ind {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.45;
+}
+
+.sort-ind::after {
+  content: "↕";
+}
+
+th[aria-sort="ascending"] .sort-ind,
+th[aria-sort="descending"] .sort-ind {
+  opacity: 1;
+  color: var(--accent);
+}
+
+th[aria-sort="ascending"] .sort-ind::after {
+  content: "▲";
+}
+
+th[aria-sort="descending"] .sort-ind::after {
+  content: "▼";
+}
+
 tbody tr:hover {
   background: var(--panel-alt);
 }

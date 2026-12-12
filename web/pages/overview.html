@@ -67,6 +67,32 @@
           </div>
         </section>
 
+        <section class="panel" style="margin-bottom:16px;">
+          <div class="panel-head">
+            <h2>Live Bandwidth by Device (Right Now)</h2>
+            <div style="display:flex;gap:10px;align-items:center;">
+              <span id="top-bw-summary" class="muted mono">Refreshing every 3s…</span>
+              <a href="/devices" class="btn btn-ghost">All Devices →</a>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:300px;">
+            <table>
+              <thead id="ov-top-bw-head">
+                <tr>
+                  <th aria-sort="none"><button type="button" class="sort-btn" data-sort="name">Device <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th aria-sort="none"><button type="button" class="sort-btn" data-sort="ip">IP <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th aria-sort="none"><button type="button" class="sort-btn" data-sort="rx_bps">Download (Rx) <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th aria-sort="none"><button type="button" class="sort-btn" data-sort="tx_bps">Upload (Tx) <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th style="min-width:140px;" aria-sort="descending"><button type="button" class="sort-btn" data-sort="share">Share <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th aria-sort="none"><button type="button" class="sort-btn" data-sort="active_flows">Flows <span class="sort-ind" aria-hidden="true"></span></button></th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="ov-top-bw"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="two-col">
           <div class="panel">
             <div class="panel-head">
