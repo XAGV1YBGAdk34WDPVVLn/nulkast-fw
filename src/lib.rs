@@ -10,6 +10,7 @@ pub mod nft;
 pub mod oui;
 pub mod peers;
 pub mod rule_store;
+pub mod scheduler;
 pub mod services;
 pub mod shaper;
 pub mod store;

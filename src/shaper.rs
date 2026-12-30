@@ -40,6 +40,7 @@ pub fn build_apply_commands(cfg: &FwConfig) -> Result<Vec<Vec<String>>, String> 
             "dual-srchost".into(),
             "nat".into(),
             "diffserv4".into(),
+            "ack-filter".into(),
         ],
         // 2. Ensure IFB device exists and is up
         vec![
@@ -193,7 +194,7 @@ mod tests {
         let egress = cmds[0].join(" ");
         assert_eq!(
             egress,
-            "tc qdisc replace dev wan0 root cake bandwidth 35mbit docsis dual-srchost nat diffserv4"
+            "tc qdisc replace dev wan0 root cake bandwidth 35mbit docsis dual-srchost nat diffserv4 ack-filter"
         );
         let ingress = cmds[4].join(" ");
         assert_eq!(

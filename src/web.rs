@@ -11,6 +11,7 @@ const PAGE_TRAFFIC: &str = include_str!("../web/pages/traffic.html");
 const PAGE_DNS: &str = include_str!("../web/pages/dns.html");
 const PAGE_IDS: &str = include_str!("../web/pages/ids.html");
 const PAGE_DEVICES: &str = include_str!("../web/pages/devices.html");
+const PAGE_SCHEDULE: &str = include_str!("../web/pages/schedule.html");
 const PAGE_RULES: &str = include_str!("../web/pages/rules.html");
 const PAGE_SQM: &str = include_str!("../web/pages/sqm.html");
 const PAGE_AUDIT: &str = include_str!("../web/pages/audit.html");
@@ -35,6 +36,7 @@ const JS_PAGE_TRAFFIC: &str = include_str!("../web/static/js/pages/traffic.js");
 const JS_PAGE_DNS: &str = include_str!("../web/static/js/pages/dns.js");
 const JS_PAGE_IDS: &str = include_str!("../web/static/js/pages/ids.js");
 const JS_PAGE_DEVICES: &str = include_str!("../web/static/js/pages/devices.js");
+const JS_PAGE_SCHEDULE: &str = include_str!("../web/static/js/pages/schedule.js");
 const JS_PAGE_RULES: &str = include_str!("../web/static/js/pages/rules.js");
 const JS_PAGE_SQM: &str = include_str!("../web/static/js/pages/sqm.js");
 const JS_PAGE_AUDIT: &str = include_str!("../web/static/js/pages/audit.js");
@@ -80,6 +82,7 @@ pub fn web_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/dns", get(|| async { html(PAGE_DNS) }))
         .route("/ids", get(|| async { html(PAGE_IDS) }))
         .route("/devices", get(|| async { html(PAGE_DEVICES) }))
+        .route("/schedule", get(|| async { html(PAGE_SCHEDULE) }))
         .route("/rules", get(|| async { html(PAGE_RULES) }))
         .route("/sqm", get(|| async { html(PAGE_SQM) }))
         .route("/audit", get(|| async { html(PAGE_AUDIT) }))
@@ -101,6 +104,7 @@ pub fn web_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/static/js/pages/dns.js", get(|| async { js(JS_PAGE_DNS) }))
         .route("/static/js/pages/ids.js", get(|| async { js(JS_PAGE_IDS) }))
         .route("/static/js/pages/devices.js", get(|| async { js(JS_PAGE_DEVICES) }))
+        .route("/static/js/pages/schedule.js", get(|| async { js(JS_PAGE_SCHEDULE) }))
         .route("/static/js/pages/rules.js", get(|| async { js(JS_PAGE_RULES) }))
         .route("/static/js/pages/sqm.js", get(|| async { js(JS_PAGE_SQM) }))
         .route("/static/js/pages/audit.js", get(|| async { js(JS_PAGE_AUDIT) }))

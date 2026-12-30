@@ -38,6 +38,7 @@ export const api = {
   saveCustomRules: (content) => apiRequest('POST', '/ids/custom-rules', { content }),
   syncFeed: (source) => apiRequest('POST', '/feeds/sync', { source }),
   sqm: (s) => apiRequest('GET', '/sqm', undefined, s),
+  internetBlock: (s) => apiRequest('GET', '/internet-block', undefined, s),
   audit: (limit = 100, s) => apiRequest('GET', `/audit?limit=${limit}`, undefined, s),
 
   blockIp: (ip) => apiRequest('POST', '/rules/ips', { ip }),
@@ -55,6 +56,12 @@ export const api = {
   setIdsMode: (mode) => apiRequest('POST', '/ids/mode', { mode }),
   importFeed: (format, content) => apiRequest('POST', '/feeds/import', { format, content, apply: true }),
   updateSqm: (payload) => apiRequest('POST', '/sqm', payload),
+  updateInternetBlock: (payload) => apiRequest('PUT', '/internet-block', payload),
+  addExemptMac: (mac) => apiRequest('POST', '/internet-block/exempt', { mac }),
+  removeExemptMac: (mac) => apiRequest('DELETE', `/internet-block/exempt/${encodeURIComponent(mac)}`),
+  createSchedule: (payload) => apiRequest('POST', '/internet-block/schedules', payload),
+  updateSchedule: (id, payload) => apiRequest('PUT', `/internet-block/schedules/${encodeURIComponent(id)}`, payload),
+  deleteSchedule: (id) => apiRequest('DELETE', `/internet-block/schedules/${encodeURIComponent(id)}`),
   confirmRollback: () => apiRequest('POST', '/firewall/confirm'),
   triggerRollback: () => apiRequest('POST', '/firewall/rollback'),
 };

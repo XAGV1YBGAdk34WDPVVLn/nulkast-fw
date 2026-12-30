@@ -1,14 +1,16 @@
 use crate::ap::{ApSnapshot, SharedApState};
 use crate::collector::SharedDeviceRates;
 use crate::config::{
-    validate_domain, validate_ipv4, validate_ipv4_or_cidr, validate_mac, validate_proto,
-    AllowedPort, FwConfig,
+    validate_domain, validate_hhmm, validate_ipv4, validate_ipv4_or_cidr, validate_mac,
+    validate_proto, validate_schedule_id, validate_timezone, validate_weekday, AllowedPort,
+    FwConfig, InternetBlockSchedule,
 };
 use crate::dns;
 use crate::feeds;
 use crate::inspect::{IdsMode, SharedRuleEngine};
 use crate::nft;
 use crate::oui::{infer_category, is_randomized_mac, lookup_vendor};
+use crate::scheduler::{self, SharedSchedulerState};
 use crate::shaper;
 use crate::store::{
     now_unix, DbStats, NewAlert, NewAudit, NewDnsQuery, NewFlow, Store, StoreEvent, StoreWriter,
@@ -59,6 +61,7 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryHub>,
     pub ap_state: SharedApState,
     pub device_rates: SharedDeviceRates,
+    pub scheduler_state: SharedSchedulerState,
     pub events_tx: broadcast::Sender<WsEvent>,
     pub apply_lock: Arc<Mutex<()>>,
     pub dry_run: bool,
@@ -114,6 +117,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/feeds/import", post(post_feeds_import))
         .route("/api/v1/feeds/sync", post(post_feeds_sync))
         .route("/api/v1/sqm", get(get_sqm).post(post_sqm))
+        .route(
+            "/api/v1/internet-block",
+            get(get_internet_block).put(put_internet_block),
+        )
+        .route("/api/v1/internet-block/exempt", post(post_internet_block_exempt))
+        .route(
+            "/api/v1/internet-block/exempt/:mac",
+            delete(delete_internet_block_exempt),
+        )
+        .route(
+            "/api/v1/internet-block/schedules",
+            post(post_internet_block_schedule),
+        )
+        .route(
+            "/api/v1/internet-block/schedules/:id",
+            put(put_internet_block_schedule).delete(delete_internet_block_schedule),
+        )
         .route("/api/v1/audit", get(get_audit))
         .route("/api/v1/firewall/apply", post(post_firewall_apply))
         .route("/api/v1/firewall/confirm", post(post_firewall_confirm))
@@ -403,6 +423,10 @@ struct StatusResp {
     blocked_domains: usize,
     paused_macs: usize,
     allowed_ports: usize,
+    internet_block_active: bool,
+    internet_block_reason: String,
+    internet_block_exempt_count: usize,
+    internet_block_schedules: usize,
     pending_rollback: Option<nft::PendingRollback>,
     db: DbStats,
 }
@@ -412,6 +436,7 @@ async fn get_status(State(st): State<AppState>) -> Response {
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    let eff_block = scheduler::evaluate_now(&cfg.internet_block);
     let store = Arc::clone(&st.store);
     let db = match tokio::task::spawn_blocking(move || store.stats()).await {
         Ok(Ok(s)) => s,
@@ -427,6 +452,10 @@ async fn get_status(State(st): State<AppState>) -> Response {
         blocked_domains: cfg.blocked_domains.len(),
         paused_macs: cfg.paused_macs.len(),
         allowed_ports: cfg.allowed_ports.len(),
+        internet_block_active: eff_block.active,
+        internet_block_reason: eff_block.reason,
+        internet_block_exempt_count: eff_block.exempt_macs.len(),
+        internet_block_schedules: cfg.internet_block.schedules.len(),
         pending_rollback: nft::read_pending_rollback(&st.state_dir),
         db,
     })
@@ -493,18 +522,21 @@ struct IpReq {
 }
 
 async fn apply_nft_and_save_good(st: &AppState, cfg: &FwConfig, apply_dns: bool) -> Result<(), String> {
+    let eff = scheduler::evaluate_now(&cfg.internet_block);
     if st.dry_run {
-        let _ = nft::render_ruleset(cfg)?;
+        let _ = nft::render_ruleset_with_block(cfg, &eff)?;
         if apply_dns {
             let _ = dns::render_dnsmasq_conf(cfg, &st.state_dir)?;
             let _ = dns::render_sinkhole_conf(cfg)?;
         }
+        scheduler::set_applied_state(&st.scheduler_state, &eff);
         return cfg.save(&nft::last_good_config_path(&st.state_dir));
     }
     let cfg_clone = cfg.clone();
+    let eff_clone = eff.clone();
     let state_dir = st.state_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let ruleset = nft::render_ruleset(&cfg_clone)?;
+        let ruleset = nft::render_ruleset_with_block(&cfg_clone, &eff_clone)?;
         nft::apply_ruleset(&ruleset, &state_dir)?;
         if apply_dns {
             dns::apply_dnsmasq(&cfg_clone, &state_dir)?;
@@ -512,7 +544,9 @@ async fn apply_nft_and_save_good(st: &AppState, cfg: &FwConfig, apply_dns: bool)
         cfg_clone.save(&nft::last_good_config_path(&state_dir))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    scheduler::set_applied_state(&st.scheduler_state, &eff);
+    Ok(())
 }
 
 async fn post_block_ip(State(st): State<AppState>, Json(req): Json<IpReq>) -> Response {
@@ -707,6 +741,7 @@ struct DeviceView {
     tx_mbps: Option<f32>,
     last_seen: u64,
     paused: bool,
+    exempt_from_internet_block: bool,
 }
 
 async fn get_devices(State(st): State<AppState>) -> Response {
@@ -715,6 +750,12 @@ async fn get_devices(State(st): State<AppState>) -> Response {
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let paused: HashSet<String> = cfg.paused_macs.iter().map(|m| m.to_lowercase()).collect();
+    let exempt: HashSet<String> = cfg
+        .internet_block
+        .exempt_macs
+        .iter()
+        .map(|m| m.to_lowercase())
+        .collect();
     let store = Arc::clone(&st.store);
     let (stored, meta_map) = match tokio::task::spawn_blocking(move || {
         let d = store.list_devices(500)?;
@@ -760,6 +801,7 @@ async fn get_devices(State(st): State<AppState>) -> Response {
         };
         DeviceView {
             paused: paused.contains(&mac),
+            exempt_from_internet_block: exempt.contains(&mac),
             mac,
             ip,
             hostname: clean_host,
@@ -1366,6 +1408,399 @@ async fn post_sqm(State(st): State<AppState>, Json(req): Json<SqmReq>) -> Respon
     .into_response()
 }
 
+#[derive(Deserialize)]
+struct InternetBlockUpdateReq {
+    block_now: Option<bool>,
+    timezone: Option<String>,
+    exempt_macs: Option<Vec<String>>,
+    /// 0 clears snooze; >0 sets allow_until_unix = now + snooze_minutes*60 (and disables block_now).
+    snooze_minutes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ExemptMacReq {
+    mac: String,
+}
+
+#[derive(Deserialize)]
+struct ScheduleUpsertReq {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default = "default_sched_enabled")]
+    enabled: bool,
+    #[serde(default)]
+    days: Vec<String>,
+    start: String,
+    end: String,
+    #[serde(default)]
+    exempt_macs: Vec<String>,
+}
+
+fn default_sched_enabled() -> bool {
+    true
+}
+
+fn slugify_schedule_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 36 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("sched-{}", now_unix())
+    } else {
+        trimmed
+    }
+}
+
+fn internet_block_response(cfg: &FwConfig) -> serde_json::Value {
+    let effective = scheduler::evaluate_now(&cfg.internet_block);
+    serde_json::json!({
+        "config": cfg.internet_block,
+        "effective": effective,
+    })
+}
+
+async fn get_internet_block(State(st): State<AppState>) -> Response {
+    match FwConfig::load(&st.config_path) {
+        Ok(cfg) => Json(internet_block_response(&cfg)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn put_internet_block(
+    State(st): State<AppState>,
+    Json(req): Json<InternetBlockUpdateReq>,
+) -> Response {
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let mut summary_parts: Vec<String> = Vec::new();
+    if let Some(block_now) = req.block_now {
+        cfg.internet_block.block_now = block_now;
+        if block_now {
+            cfg.internet_block.allow_until_unix = None;
+        }
+        summary_parts.push(format!("block_now={}", block_now));
+    }
+    if let Some(tz_raw) = req.timezone {
+        let tz = tz_raw.trim().to_string();
+        if tz.is_empty() {
+            cfg.internet_block.timezone = None;
+            summary_parts.push("timezone=system".into());
+        } else {
+            if let Err(e) = validate_timezone(&tz) {
+                return err_resp(StatusCode::BAD_REQUEST, e);
+            }
+            cfg.internet_block.timezone = Some(tz.clone());
+            summary_parts.push(format!("timezone={}", tz));
+        }
+    }
+    if let Some(macs) = req.exempt_macs {
+        let mut norm = Vec::new();
+        let mut seen = HashSet::new();
+        for m in macs {
+            let clean = m.trim().to_ascii_lowercase();
+            if clean.is_empty() {
+                continue;
+            }
+            if let Err(e) = validate_mac(&clean) {
+                return err_resp(StatusCode::BAD_REQUEST, e);
+            }
+            if seen.insert(clean.clone()) {
+                norm.push(clean);
+            }
+        }
+        summary_parts.push(format!("exempt_macs={}", norm.len()));
+        cfg.internet_block.exempt_macs = norm;
+    }
+    if let Some(mins) = req.snooze_minutes {
+        if mins == 0 {
+            cfg.internet_block.allow_until_unix = None;
+            summary_parts.push("snooze=cleared".into());
+        } else {
+            let clamped = mins.min(24 * 60);
+            let until = now_unix() + (clamped as u64) * 60;
+            cfg.internet_block.block_now = false;
+            cfg.internet_block.allow_until_unix = Some(until);
+            summary_parts.push(format!("snooze={}m", clamped));
+        }
+    }
+
+    if let Err(e) = cfg.validate() {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(
+        &st,
+        "internet_block_config",
+        "wan",
+        &summary_parts.join(", "),
+    )
+    .await;
+    Json(internet_block_response(&cfg)).into_response()
+}
+
+async fn post_internet_block_exempt(
+    State(st): State<AppState>,
+    Json(req): Json<ExemptMacReq>,
+) -> Response {
+    let m = req.mac.trim().to_ascii_lowercase();
+    if let Err(e) = validate_mac(&m) {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if !cfg
+        .internet_block
+        .exempt_macs
+        .iter()
+        .any(|x| x.eq_ignore_ascii_case(&m))
+    {
+        cfg.internet_block.exempt_macs.push(m.clone());
+    }
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(
+        &st,
+        "internet_block_exempt_add",
+        &m,
+        "added device to internet-block exclusion list",
+    )
+    .await;
+    (StatusCode::CREATED, Json(internet_block_response(&cfg))).into_response()
+}
+
+async fn delete_internet_block_exempt(
+    State(st): State<AppState>,
+    AxumPath(mac): AxumPath<String>,
+) -> Response {
+    let m = mac.trim().to_ascii_lowercase();
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let before = cfg.internet_block.exempt_macs.len();
+    cfg.internet_block
+        .exempt_macs
+        .retain(|x| !x.eq_ignore_ascii_case(&m));
+    if cfg.internet_block.exempt_macs.len() == before {
+        return err_resp(
+            StatusCode::NOT_FOUND,
+            format!("MAC '{}' is not in exempt_macs", m),
+        );
+    }
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(
+        &st,
+        "internet_block_exempt_remove",
+        &m,
+        "removed device from internet-block exclusion list",
+    )
+    .await;
+    Json(internet_block_response(&cfg)).into_response()
+}
+
+fn normalize_schedule_req(
+    id: String,
+    req: ScheduleUpsertReq,
+) -> Result<InternetBlockSchedule, String> {
+    validate_schedule_id(&id)?;
+    let name = req.name.trim().to_string();
+    if name.is_empty() || name.len() > 64 {
+        return Err("schedule name must be 1..=64 characters".into());
+    }
+    let start = req.start.trim().to_string();
+    let end = req.end.trim().to_string();
+    validate_hhmm(&start)?;
+    validate_hhmm(&end)?;
+    let mut days = Vec::new();
+    let mut seen_days = HashSet::new();
+    for d in req.days {
+        let dl = d.trim().to_ascii_lowercase();
+        if dl.is_empty() {
+            continue;
+        }
+        validate_weekday(&dl)?;
+        if seen_days.insert(dl.clone()) {
+            days.push(dl);
+        }
+    }
+    let mut exempt = Vec::new();
+    let mut seen_macs = HashSet::new();
+    for mac in req.exempt_macs {
+        let ml = mac.trim().to_ascii_lowercase();
+        if ml.is_empty() {
+            continue;
+        }
+        validate_mac(&ml)?;
+        if seen_macs.insert(ml.clone()) {
+            exempt.push(ml);
+        }
+    }
+    Ok(InternetBlockSchedule {
+        id,
+        name,
+        enabled: req.enabled,
+        days,
+        start,
+        end,
+        exempt_macs: exempt,
+    })
+}
+
+async fn post_internet_block_schedule(
+    State(st): State<AppState>,
+    Json(req): Json<ScheduleUpsertReq>,
+) -> Response {
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let base_id = if req.id.trim().is_empty() {
+        slugify_schedule_id(&req.name)
+    } else {
+        req.id.trim().to_ascii_lowercase()
+    };
+    let mut id = base_id.clone();
+    let mut n = 2u32;
+    while cfg
+        .internet_block
+        .schedules
+        .iter()
+        .any(|s| s.id.eq_ignore_ascii_case(&id))
+    {
+        if !req.id.trim().is_empty() {
+            return err_resp(
+                StatusCode::CONFLICT,
+                format!("schedule id '{}' already exists", id),
+            );
+        }
+        id = format!("{}-{}", base_id, n);
+        n += 1;
+    }
+
+    let sched = match normalize_schedule_req(id.clone(), req) {
+        Ok(s) => s,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+    };
+    let detail = format!("{} ({}->{})", sched.name, sched.start, sched.end);
+    cfg.internet_block.schedules.push(sched);
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(&st, "internet_block_schedule_add", &id, &detail).await;
+    (StatusCode::CREATED, Json(internet_block_response(&cfg))).into_response()
+}
+
+async fn put_internet_block_schedule(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ScheduleUpsertReq>,
+) -> Response {
+    let id_norm = id.trim().to_ascii_lowercase();
+    let sched = match normalize_schedule_req(id_norm.clone(), req) {
+        Ok(s) => s,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+    };
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let Some(slot) = cfg
+        .internet_block
+        .schedules
+        .iter_mut()
+        .find(|s| s.id.eq_ignore_ascii_case(&id_norm))
+    else {
+        return err_resp(StatusCode::NOT_FOUND, format!("schedule '{}' not found", id_norm));
+    };
+    let detail = format!(
+        "{} enabled={} ({}->{})",
+        sched.name, sched.enabled, sched.start, sched.end
+    );
+    *slot = sched;
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(&st, "internet_block_schedule_update", &id_norm, &detail).await;
+    Json(internet_block_response(&cfg)).into_response()
+}
+
+async fn delete_internet_block_schedule(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let id_norm = id.trim().to_ascii_lowercase();
+    let _guard = st.apply_lock.lock().await;
+    let mut cfg = match FwConfig::load(&st.config_path) {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let before = cfg.internet_block.schedules.len();
+    cfg.internet_block
+        .schedules
+        .retain(|s| !s.id.eq_ignore_ascii_case(&id_norm));
+    if cfg.internet_block.schedules.len() == before {
+        return err_resp(StatusCode::NOT_FOUND, format!("schedule '{}' not found", id_norm));
+    }
+    if let Err(e) = cfg.save(&st.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = apply_nft_and_save_good(&st, &cfg, false).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    record_mutation(
+        &st,
+        "internet_block_schedule_delete",
+        &id_norm,
+        "deleted schedule",
+    )
+    .await;
+    Json(internet_block_response(&cfg)).into_response()
+}
+
 async fn get_audit(State(st): State<AppState>, Query(q): Query<LimitQuery>) -> Response {
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     let store = Arc::clone(&st.store);
@@ -1420,7 +1855,10 @@ async fn post_firewall_apply(
     .await;
 
     match res {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => {
+            let eff = scheduler::evaluate_now(&cfg.internet_block);
+            scheduler::set_applied_state(&st.scheduler_state, &eff);
+        }
         Ok(Err(e)) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -1488,6 +1926,8 @@ async fn post_firewall_rollback(State(st): State<AppState>) -> Response {
     }
     let _ = prev.save(&st.config_path);
     let _ = nft::clear_pending_rollback(&st.state_dir);
+    let eff = scheduler::evaluate_now(&prev.internet_block);
+    scheduler::set_applied_state(&st.scheduler_state, &eff);
     record_mutation(&st, "firewall_rollback", "ruleset", "rolled back via REST API").await;
     Json(serde_json::json!({ "rolled_back": true })).into_response()
 }
@@ -1609,6 +2049,7 @@ mod tests {
             telemetry: Arc::new(TelemetryHub::new()),
             ap_state: crate::ap::new_shared_ap_state(),
             device_rates: crate::collector::new_shared_device_rates(),
+            scheduler_state: crate::scheduler::new_shared_scheduler_state(),
             events_tx,
             apply_lock: Arc::new(Mutex::new(())),
             dry_run: true,
@@ -1662,6 +2103,7 @@ mod tests {
             "/dns",
             "/ids",
             "/devices",
+            "/schedule",
             "/rules",
             "/sqm",
             "/audit",
@@ -1670,6 +2112,7 @@ mod tests {
             "/static/js/core/ws.js",
             "/static/js/core/theme.js",
             "/static/js/pages/traffic.js",
+            "/static/js/pages/schedule.js",
         ] {
             let ui = app
                 .clone()
@@ -1766,6 +2209,162 @@ mod tests {
         assert_eq!(audit.status(), StatusCode::OK);
         let audit_json = json_body(audit).await;
         assert!(audit_json.as_array().unwrap().len() >= 4);
+
+        // 5. Internet block settings, exempt devices, schedule CRUD & snooze
+        let ib_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/internet-block")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ib_get.status(), StatusCode::OK);
+        assert_eq!(json_body(ib_get).await["effective"]["active"], false);
+
+        // Add exempt device
+        let ex_add = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/internet-block/exempt")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"mac":"AA:BB:CC:DD:EE:FF"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ex_add.status(), StatusCode::CREATED);
+        assert_eq!(
+            json_body(ex_add).await["config"]["exempt_macs"][0],
+            "aa:bb:cc:dd:ee:ff"
+        );
+
+        // Enable manual block_now
+        let ib_on = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/internet-block")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"block_now":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ib_on.status(), StatusCode::OK);
+        let ib_on_body = json_body(ib_on).await;
+        assert_eq!(ib_on_body["effective"]["active"], true);
+        assert_eq!(ib_on_body["effective"]["reason"], "manual");
+        assert_eq!(
+            ib_on_body["effective"]["exempt_macs"][0],
+            "aa:bb:cc:dd:ee:ff"
+        );
+
+        // Create schedule (and reject invalid HH:MM)
+        let bad_sched = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/internet-block/schedules")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Bad","days":["mon"],"start":"25:00","end":"06:00"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_sched.status(), StatusCode::BAD_REQUEST);
+
+        let sched_add = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/internet-block/schedules")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Kids Bedtime","days":["sun","mon","tue","wed","thu"],"start":"22:00","end":"06:30","exempt_macs":["11:22:33:44:55:66"]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sched_add.status(), StatusCode::CREATED);
+        let sched_body = json_body(sched_add).await;
+        assert_eq!(sched_body["config"]["schedules"][0]["id"], "kids-bedtime");
+
+        // Update schedule (disable it)
+        let sched_upd = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/internet-block/schedules/kids-bedtime")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Kids Bedtime","enabled":false,"days":["sun","mon"],"start":"22:00","end":"06:30"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sched_upd.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(sched_upd).await["config"]["schedules"][0]["enabled"],
+            false
+        );
+
+        // Snooze clears block_now and sets snoozed state
+        let snooze = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/v1/internet-block")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"snooze_minutes":30}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snooze.status(), StatusCode::OK);
+        let snooze_body = json_body(snooze).await;
+        assert_eq!(snooze_body["effective"]["active"], false);
+        assert_eq!(snooze_body["effective"]["reason"], "snoozed");
+
+        // Delete schedule & exempt MAC
+        let sched_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/v1/internet-block/schedules/kids-bedtime")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sched_del.status(), StatusCode::OK);
+
+        let ex_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/v1/internet-block/exempt/aa:bb:cc:dd:ee:ff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ex_del.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

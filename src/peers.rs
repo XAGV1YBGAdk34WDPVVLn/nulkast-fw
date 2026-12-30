@@ -24,6 +24,7 @@ pub struct InsideDevice {
     pub iface: String,
     pub neigh_state: String,
     pub paused: bool,
+    pub exempt_from_internet_block: bool,
     pub active_flows: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
@@ -266,6 +267,12 @@ pub fn collect_network_peers(
 ) -> NetworkPeersSnapshot {
     let ts = now_unix();
     let paused: HashSet<String> = cfg.paused_macs.iter().map(|m| m.to_lowercase()).collect();
+    let exempt: HashSet<String> = cfg
+        .internet_block
+        .exempt_macs
+        .iter()
+        .map(|m| m.to_lowercase())
+        .collect();
     let blocked_ips: HashSet<String> = cfg.blocked_ips.iter().cloned().collect();
     let meta_map = store.list_device_meta_map().unwrap_or_default();
     let ap_snap: ApSnapshot = ap_state
@@ -371,6 +378,7 @@ pub fn collect_network_peers(
         InsideDevice {
             ip,
             paused: paused.contains(&mac),
+            exempt_from_internet_block: exempt.contains(&mac),
             mac,
             hostname: clean_host,
             alias,

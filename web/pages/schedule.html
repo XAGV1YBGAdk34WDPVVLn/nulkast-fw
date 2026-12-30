@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Internet Block &amp; Scheduler — NulKast-FW</title>
+  <script>(function(){try{var t=localStorage.getItem('nulkast-theme');if(!t)t=matchMedia('(prefers-contrast:more)').matches?'contrast':matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header id="app-header" class="topbar"></header>
+    <nav id="app-nav" class="nav-bar" aria-label="Primary"></nav>
+    <div>
+      <div id="rollback-banner" class="banner hidden"></div>
+      <main class="page-main">
+        <div class="page-header">
+          <div>
+            <h1>Internet Block &amp; Scheduler</h1>
+            <p>Block WAN internet access on demand or on a schedule while keeping chosen devices excluded (always allowed). Local LAN &amp; router management always stay reachable.</p>
+          </div>
+          <div class="topbar-controls">
+            <button type="button" id="btn-refresh" class="btn">Refresh</button>
+          </div>
+        </div>
+
+        <section class="stats-grid">
+          <div class="stat-card">
+            <span class="label">Internet Access State</span>
+            <span id="kpi-state" class="value">OPEN</span>
+            <span id="kpi-reason" class="sub">No active block</span>
+          </div>
+          <div class="stat-card">
+            <span class="label">Firewall Local Clock</span>
+            <span id="kpi-clock" class="value mono">--:--</span>
+            <span id="kpi-tz" class="sub">System timezone</span>
+          </div>
+          <div class="stat-card">
+            <span class="label">Excluded Devices</span>
+            <span id="kpi-exempt" class="value">0</span>
+            <span id="kpi-exempt-sub" class="sub">always keep internet</span>
+          </div>
+          <div class="stat-card">
+            <span class="label">Schedules</span>
+            <span id="kpi-scheds" class="value">0</span>
+            <span id="kpi-scheds-sub" class="sub">0 enabled</span>
+          </div>
+        </section>
+
+        <section class="two-col" style="margin-bottom:16px;">
+          <!-- Master Switch & Timezone Panel -->
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Master Internet Block Setting</h2>
+              <span id="master-badge" class="badge badge-ok">Internet Open</span>
+            </div>
+            <div class="panel-body" style="display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:var(--border-width) solid var(--border);border-radius:var(--radius);background:var(--panel-alt);">
+                <div>
+                  <strong id="master-title">Block Internet Now (Manual Override)</strong>
+                  <div id="master-desc" class="muted" style="font-size:12px;margin-top:2px;">
+                    Immediately blocks WAN traffic for all LAN/VLAN devices except Excluded Devices below.
+                  </div>
+                </div>
+                <button type="button" id="btn-toggle-block-now" class="btn btn-danger">Block Internet Now</button>
+              </div>
+
+              <div id="snooze-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:var(--border-width) solid var(--border);border-radius:var(--radius);">
+                <div>
+                  <strong style="font-size:13px;">Temporary Snooze / Override</strong>
+                  <div id="snooze-status" class="muted" style="font-size:12px;">
+                    Pause scheduled blocking temporarily without editing schedules.
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-ok" data-snooze="30">+30m Allow</button>
+                  <button type="button" class="btn btn-ok" data-snooze="60">+1h Allow</button>
+                  <button type="button" class="btn btn-ok" data-snooze="120">+2h Allow</button>
+                  <button type="button" id="btn-clear-snooze" class="btn btn-ghost hidden" data-snooze="0">Resume Schedule</button>
+                </div>
+              </div>
+
+              <form id="form-tz" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;">
+                <label class="form-field" style="flex:1;min-width:200px;">
+                  <span>Scheduler Timezone (empty = Firewall OS Local Time)</span>
+                  <input id="input-tz" type="text" list="tz-presets" placeholder="e.g. America/New_York (blank = system)" />
+                  <datalist id="tz-presets">
+                    <option value="">System Local Time</option>
+                    <option value="America/New_York"></option>
+                    <option value="America/Chicago"></option>
+                    <option value="America/Denver"></option>
+                    <option value="America/Los_Angeles"></option>
+                    <option value="UTC"></option>
+                    <option value="Europe/London"></option>
+                  </datalist>
+                </label>
+                <button type="submit" class="btn">Save Timezone</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Excluded Devices Panel -->
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Excluded Devices (Always Allowed)</h2>
+              <span id="exempt-count-badge" class="badge badge-info">0 devices</span>
+            </div>
+            <form id="form-exempt-mac" class="inline-form">
+              <input id="input-exempt-mac" type="text" placeholder="Add MAC manually (aa:bb:cc:dd:ee:ff)" required />
+              <button type="submit" class="btn btn-ok">Add MAC</button>
+            </form>
+            <ul id="exempt-list" class="rule-list" style="max-height:200px;"></ul>
+            <div class="toolbar">
+              <input id="picker-q" type="search" placeholder="Quick-exclude from your LAN devices (search alias, IP, MAC, vendor)..." />
+              <span id="picker-count" class="muted"></span>
+            </div>
+            <div class="table-wrap" style="max-height:230px;">
+              <table>
+                <thead>
+                  <tr><th>Device</th><th>IP / MAC</th><th>Action</th></tr>
+                </thead>
+                <tbody id="picker-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Schedules Section -->
+        <section class="panel">
+          <div class="panel-head">
+            <h2 id="sched-form-heading">Internet Block Schedules</h2>
+            <span class="muted">Automatically blocks WAN during each window (excluding your Excluded Devices). Overnight times like 22:00 → 06:30 wrap cleanly into the next morning.</span>
+          </div>
+
+          <form id="form-schedule" class="stack-form" style="border-bottom:var(--border-width) solid var(--border);background:var(--panel-alt);">
+            <input type="hidden" id="sched-edit-id" value="" />
+            <div class="form-row">
+              <label class="form-field" style="flex:2;min-width:200px;">
+                <span>Schedule Name</span>
+                <input id="sched-name" type="text" maxlength="64" placeholder="e.g. Weeknight Bedtime" required />
+              </label>
+              <label class="form-field" style="max-width:150px;min-width:120px;">
+                <span>Block Start (24h)</span>
+                <input id="sched-start" type="time" value="22:00" required />
+              </label>
+              <label class="form-field" style="max-width:150px;min-width:120px;">
+                <span>Block End (24h)</span>
+                <input id="sched-end" type="time" value="06:30" required />
+              </label>
+              <label class="form-field" style="max-width:130px;min-width:100px;justify-content:end;">
+                <span>Status</span>
+                <label style="display:flex;align-items:center;gap:6px;padding:7px 0;color:var(--text);font-size:13px;cursor:pointer;">
+                  <input id="sched-enabled" type="checkbox" checked /> Enabled
+                </label>
+              </label>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="muted" style="font-size:12px;">Days:</span>
+                <div class="pill-group" id="day-pills">
+                  <button type="button" class="pill active" data-day="sun">Sun</button>
+                  <button type="button" class="pill active" data-day="mon">Mon</button>
+                  <button type="button" class="pill active" data-day="tue">Tue</button>
+                  <button type="button" class="pill active" data-day="wed">Wed</button>
+                  <button type="button" class="pill active" data-day="thu">Thu</button>
+                  <button type="button" class="pill" data-day="fri">Fri</button>
+                  <button type="button" class="pill" data-day="sat">Sat</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-ghost" data-day-preset="everyday">Every Day</button>
+                <button type="button" class="btn btn-ghost" data-day-preset="school">Sun–Thu</button>
+                <button type="button" class="btn btn-ghost" data-day-preset="weekdays">Mon–Fri</button>
+                <button type="button" class="btn btn-ghost" data-day-preset="weekend">Fri–Sat</button>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1;">
+                <span id="overnight-hint" class="badge badge-info">Overnight: ends 06:30 next morning</span>
+                <input id="sched-extra-exempt" type="text" class="form-control" style="flex:1;min-width:240px;" placeholder="Optional extra excluded MACs just for this schedule (comma-separated)" />
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="btn-cancel-edit" class="btn btn-ghost hidden">Cancel Edit</button>
+                <button type="submit" id="btn-save-sched" class="btn btn-ok">Add Schedule</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Schedule</th>
+                  <th>Days</th>
+                  <th>Window</th>
+                  <th>Extra Excluded</th>
+                  <th>State</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sched-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/pages/schedule.js"></script>
+</body>
+</html>

@@ -322,7 +322,7 @@ TLS_GOOD=$(ip netns exec ns-lan curl -skf --max-time 3 --resolve good.test:443:1
   || fail "Legitimate good.test TLS handshake failed in IPS mode!"
 
 # 13. Live DNS-bypass detection & inline drop (LAN -> external WAN:53)
-echo "[13/13] Testing live DNS-bypass detection & inline drop..."
+echo "[13/14] Testing live DNS-bypass detection & inline drop..."
 ip netns exec ns-lan dig +tries=1 +time=1 @10.200.0.2 bypass.test >/dev/null 2>&1 || true
 sleep 2
 ALERTS_JSON2=$(ip netns exec ns-lan curl -sf http://10.100.0.10:8265/api/v1/alerts?limit=20 || true)
@@ -330,4 +330,54 @@ ALERTS_JSON2=$(ip netns exec ns-lan curl -sf http://10.100.0.10:8265/api/v1/aler
   && pass "Live DNS-bypass (bypass.test -> 10.200.0.2:53) detected & dropped inline!" \
   || fail "Expected dns_bypass dropped alert, got: ${ALERTS_JSON2}"
 
-echo "=== ALL 13 PHASE 1 + PHASE 2 + PHASE 3 LAB TESTS PASSED ==="
+# 14. Global Internet Block + Excluded Device MACs + Scheduler + Snooze (real-packet nftables)
+echo "[14/14] Testing Internet Block, Exempt Devices, Scheduler & Snooze..."
+ip netns exec ns-lan curl -sf -X PUT http://10.100.0.10:8265/api/v1/internet-block \
+  -H 'Content-Type: application/json' -d '{"block_now":true}' >/dev/null
+if ip netns exec ns-lan curl -sf --max-time 2 http://10.200.0.2:8080/ >/dev/null 2>&1; then
+  fail "Non-exempt LAN device still reached WAN while block_now=true!"
+else
+  pass "Internet block dropped WAN traffic for non-exempt device (${LAN_MAC})"
+fi
+
+# Verify local firewall UI/API stays reachable (no lockout)
+HEALTH_DURING_BLOCK=$(ip netns exec ns-lan curl -sf --max-time 2 http://10.100.0.10:8265/api/v1/health || true)
+[[ "${HEALTH_DURING_BLOCK}" == *'"status":"ok"'* ]] \
+  && pass "Firewall UI/API stayed reachable from LAN during internet block" \
+  || fail "Firewall UI/API became unreachable during internet block!"
+
+# Exclude LAN_MAC -> must regain WAN access while block remains active
+ip netns exec ns-lan curl -sf -X POST http://10.100.0.10:8265/api/v1/internet-block/exempt \
+  -H 'Content-Type: application/json' -d "{\"mac\":\"${LAN_MAC}\"}" >/dev/null
+RESP_EXEMPT=$(ip netns exec ns-lan curl -sf --max-time 3 http://10.200.0.2:8080/ || true)
+[[ "${RESP_EXEMPT}" == "client_ip=10.200.0.10" ]] \
+  && pass "Excluded MAC ${LAN_MAC} retained full WAN access during active internet block!" \
+  || fail "Excluded MAC ${LAN_MAC} was blocked! got '${RESP_EXEMPT}'"
+
+# Remove exemption & switch to an active 24h schedule (00:00 -> 00:00)
+ip netns exec ns-lan curl -sf -X DELETE "http://10.100.0.10:8265/api/v1/internet-block/exempt/${LAN_MAC}" >/dev/null
+ip netns exec ns-lan curl -sf -X PUT http://10.100.0.10:8265/api/v1/internet-block \
+  -H 'Content-Type: application/json' -d '{"block_now":false}' >/dev/null
+ip netns exec ns-lan curl -sf -X POST http://10.100.0.10:8265/api/v1/internet-block/schedules \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Lab Always Block","days":[],"start":"00:00","end":"00:00","enabled":true}' >/dev/null
+if ip netns exec ns-lan curl -sf --max-time 2 http://10.200.0.2:8080/ >/dev/null 2>&1; then
+  fail "Active schedule did not block WAN traffic for non-exempt LAN device!"
+else
+  pass "Active schedule blocked WAN traffic automatically"
+fi
+
+# Snooze active schedule -> must restore WAN immediately
+ip netns exec ns-lan curl -sf -X PUT http://10.100.0.10:8265/api/v1/internet-block \
+  -H 'Content-Type: application/json' -d '{"snooze_minutes":10}' >/dev/null
+RESP_SNOOZE=$(ip netns exec ns-lan curl -sf --max-time 3 http://10.200.0.2:8080/ || true)
+[[ "${RESP_SNOOZE}" == "client_ip=10.200.0.10" ]] \
+  && pass "Snooze temporarily restored WAN access without editing schedule" \
+  || fail "Snooze did not restore WAN access! got '${RESP_SNOOZE}'"
+
+# Clean up schedule & snooze
+ip netns exec ns-lan curl -sf -X DELETE http://10.100.0.10:8265/api/v1/internet-block/schedules/lab-always-block >/dev/null
+ip netns exec ns-lan curl -sf -X PUT http://10.100.0.10:8265/api/v1/internet-block \
+  -H 'Content-Type: application/json' -d '{"snooze_minutes":0}' >/dev/null
+
+echo "=== ALL 14 PHASE 1 + PHASE 2 + PHASE 3 + SCHEDULER LAB TESTS PASSED ==="

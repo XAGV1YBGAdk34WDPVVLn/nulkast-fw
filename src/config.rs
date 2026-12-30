@@ -139,6 +139,45 @@ pub struct IsolatedVlanConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct InternetBlockSchedule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Days of week when the schedule starts: "mon".."sun". Empty = every day.
+    #[serde(default)]
+    pub days: Vec<String>,
+    /// Start time in 24h "HH:MM" (00:00..=23:59), local firewall time.
+    pub start: String,
+    /// End time in 24h "HH:MM" (00:00..=23:59). If end < start, wraps overnight.
+    pub end: String,
+    /// Optional additional MAC addresses excluded during this schedule (unioned with global exempt_macs).
+    #[serde(default)]
+    pub exempt_macs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct InternetBlockConfig {
+    /// Manual instant override: when true, internet is blocked immediately (except exempt_macs).
+    #[serde(default)]
+    pub block_now: bool,
+    /// Optional Unix timestamp until which scheduled blocking is temporarily snoozed/allowed.
+    #[serde(default)]
+    pub allow_until_unix: Option<u64>,
+    /// Optional IANA timezone override (e.g. "America/New_York"). None/empty uses OS local time.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// Always-excluded device MAC addresses that retain WAN internet access during any block.
+    #[serde(default)]
+    pub exempt_macs: Vec<String>,
+    /// Scheduled internet block windows.
+    #[serde(default)]
+    pub schedules: Vec<InternetBlockSchedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct FwConfig {
     pub interfaces: InterfacesConfig,
     pub dhcp: DhcpConfig,
@@ -148,6 +187,8 @@ pub struct FwConfig {
     pub sqm: SqmConfig,
     #[serde(default)]
     pub ap: ApConfig,
+    #[serde(default)]
+    pub internet_block: InternetBlockConfig,
     #[serde(default)]
     pub vlans: Vec<IsolatedVlanConfig>,
     #[serde(default)]
@@ -185,6 +226,7 @@ impl Default for FwConfig {
             ids: IdsConfig::default(),
             sqm: SqmConfig::default(),
             ap: ApConfig::default(),
+            internet_block: InternetBlockConfig::default(),
             vlans: Vec::new(),
             blocked_ips: Vec::new(),
             blocked_domains: Vec::new(),
@@ -296,8 +338,103 @@ impl FwConfig {
         if self.sqm.enabled && (self.sqm.download_mbps == 0 || self.sqm.upload_mbps == 0) {
             return Err("sqm download_mbps and upload_mbps must be > 0 when enabled".into());
         }
+        self.internet_block.validate()?;
         Ok(())
     }
+}
+
+impl InternetBlockConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref tz) = self.timezone {
+            if !tz.trim().is_empty() {
+                validate_timezone(tz.trim())?;
+            }
+        }
+        for mac in &self.exempt_macs {
+            validate_mac(mac)?;
+        }
+        let mut seen_ids = std::collections::HashSet::new();
+        for sched in &self.schedules {
+            validate_schedule_id(&sched.id)?;
+            if !seen_ids.insert(sched.id.to_ascii_lowercase()) {
+                return Err(format!("duplicate schedule id '{}'", sched.id));
+            }
+            if sched.name.trim().is_empty() || sched.name.len() > 64 {
+                return Err(format!("invalid schedule name '{}' (1..=64 chars)", sched.name));
+            }
+            validate_hhmm(&sched.start)?;
+            validate_hhmm(&sched.end)?;
+            for d in &sched.days {
+                validate_weekday(d)?;
+            }
+            for mac in &sched.exempt_macs {
+                validate_mac(mac)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_hhmm(s: &str) -> Result<u16, String> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return Err(format!("invalid time '{}' (expected HH:MM 24h)", s));
+    }
+    let h: u16 = s[0..2]
+        .parse()
+        .map_err(|_| format!("invalid hour in '{}'", s))?;
+    let m: u16 = s[3..5]
+        .parse()
+        .map_err(|_| format!("invalid minute in '{}'", s))?;
+    if h > 23 || m > 59 {
+        return Err(format!("time '{}' out of range (00:00..=23:59)", s));
+    }
+    Ok(h * 60 + m)
+}
+
+pub fn validate_weekday(s: &str) -> Result<u8, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "mon" => Ok(1),
+        "tue" => Ok(2),
+        "wed" => Ok(3),
+        "thu" => Ok(4),
+        "fri" => Ok(5),
+        "sat" => Ok(6),
+        "sun" => Ok(7),
+        _ => Err(format!(
+            "invalid weekday '{}' (expected mon, tue, wed, thu, fri, sat, or sun)",
+            s
+        )),
+    }
+}
+
+pub fn validate_schedule_id(s: &str) -> Result<(), String> {
+    if s.is_empty()
+        || s.len() > 48
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "invalid schedule id '{}' (1..=48 chars of a-z, 0-9, _, -)",
+            s
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_timezone(s: &str) -> Result<(), String> {
+    if s.is_empty()
+        || s.len() > 64
+        || s.starts_with('/')
+        || s.contains("..")
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    {
+        return Err(format!("invalid timezone '{}'", s));
+    }
+    Ok(())
 }
 
 pub fn validate_iface(name: &str) -> Result<(), String> {
@@ -401,5 +538,18 @@ mod tests {
         assert!(validate_ipv4_or_cidr("192.168.1.0/24").is_ok());
         assert!(validate_mac("02:42:ac:11:00:02").is_ok());
         assert!(validate_domain("ads.example-site.test").is_ok());
+        assert_eq!(validate_hhmm("00:00").unwrap(), 0);
+        assert_eq!(validate_hhmm("22:30").unwrap(), 22 * 60 + 30);
+        assert_eq!(validate_hhmm("23:59").unwrap(), 23 * 60 + 59);
+        assert!(validate_hhmm("24:00").is_err());
+        assert!(validate_hhmm("22:60").is_err());
+        assert!(validate_hhmm("9:30").is_err());
+        assert_eq!(validate_weekday("mon").unwrap(), 1);
+        assert_eq!(validate_weekday("SUN").unwrap(), 7);
+        assert!(validate_weekday("funday").is_err());
+        assert!(validate_timezone("America/New_York").is_ok());
+        assert!(validate_timezone("../etc/passwd").is_err());
+        assert!(validate_schedule_id("weeknight-bedtime_1").is_ok());
+        assert!(validate_schedule_id("bad id; rm").is_err());
     }
 }

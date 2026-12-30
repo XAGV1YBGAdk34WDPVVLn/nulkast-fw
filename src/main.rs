@@ -90,6 +90,11 @@ enum Commands {
         #[arg(value_parser = ["status", "apply", "disable"])]
         action: String,
     },
+    /// Manage global internet block, excluded devices, and schedules
+    InternetBlock {
+        #[command(subcommand)]
+        action: InternetBlockAction,
+    },
     /// Start async REST API, WebSocket hub, SQLite WAL collector & embedded Web UI
     Serve {
         #[arg(long, default_value = "0.0.0.0:8265")]
@@ -107,6 +112,23 @@ enum Commands {
         #[arg(long)]
         token: String,
     },
+}
+
+#[derive(Subcommand)]
+enum InternetBlockAction {
+    /// Show effective internet block state, excluded devices, and schedules
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Immediately block internet for all devices except excluded MACs
+    On,
+    /// Disable manual internet block (schedules still apply unless snoozed)
+    Off,
+    /// Exclude a device MAC from internet blocks
+    ExemptAdd { mac: String },
+    /// Remove a device MAC from internet-block exclusions
+    ExemptRemove { mac: String },
 }
 
 #[derive(Serialize)]
@@ -340,6 +362,86 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
+        Commands::InternetBlock { action } => match action {
+            InternetBlockAction::Status { json } => {
+                let cfg = FwConfig::load(&cli.config)?;
+                let eff = nulkast_fw::scheduler::evaluate_now(&cfg.internet_block);
+                if json {
+                    let payload = serde_json::json!({
+                        "config": cfg.internet_block,
+                        "effective": eff,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Internet Block: {} ({})",
+                        if eff.active { "ACTIVE" } else { "INACTIVE" },
+                        eff.reason
+                    );
+                    println!("  Local Time:   {} {}", eff.local_time, eff.timezone);
+                    println!(
+                        "  Exempt MACs:  {}",
+                        if eff.exempt_macs.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            eff.exempt_macs.join(", ")
+                        }
+                    );
+                    println!("  Schedules:    {}", cfg.internet_block.schedules.len());
+                }
+            }
+            InternetBlockAction::On => {
+                let mut cfg = FwConfig::load(&cli.config)?;
+                cfg.internet_block.block_now = true;
+                cfg.internet_block.allow_until_unix = None;
+                cfg.save(&cli.config)?;
+                apply_all(&cfg, &cli.state_dir, true)?;
+                save_last_good(&cfg, &cli.state_dir)?;
+                println!(
+                    "Internet block ENABLED ({} excluded device(s)).",
+                    cfg.internet_block.exempt_macs.len()
+                );
+            }
+            InternetBlockAction::Off => {
+                let mut cfg = FwConfig::load(&cli.config)?;
+                cfg.internet_block.block_now = false;
+                cfg.save(&cli.config)?;
+                apply_all(&cfg, &cli.state_dir, true)?;
+                save_last_good(&cfg, &cli.state_dir)?;
+                println!("Manual internet block DISABLED.");
+            }
+            InternetBlockAction::ExemptAdd { mac } => {
+                let m = mac.trim().to_ascii_lowercase();
+                validate_mac(&m)?;
+                let mut cfg = FwConfig::load(&cli.config)?;
+                if !cfg
+                    .internet_block
+                    .exempt_macs
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&m))
+                {
+                    cfg.internet_block.exempt_macs.push(m.clone());
+                }
+                cfg.save(&cli.config)?;
+                apply_all(&cfg, &cli.state_dir, true)?;
+                save_last_good(&cfg, &cli.state_dir)?;
+                println!("Added {} to internet-block exclusions.", m);
+            }
+            InternetBlockAction::ExemptRemove { mac } => {
+                let m = mac.trim().to_ascii_lowercase();
+                let mut cfg = FwConfig::load(&cli.config)?;
+                cfg.internet_block
+                    .exempt_macs
+                    .retain(|x| !x.eq_ignore_ascii_case(&m));
+                cfg.save(&cli.config)?;
+                apply_all(&cfg, &cli.state_dir, true)?;
+                save_last_good(&cfg, &cli.state_dir)?;
+                println!("Removed {} from internet-block exclusions.", m);
+            }
+        },
         Commands::Serve {
             bind,
             retention_days,
@@ -408,6 +510,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     nulkast_fw::ap::spawn_ap_poller(cfg.ap.clone(), Arc::clone(&ap_state));
                 }
 
+                let scheduler_state = nulkast_fw::scheduler::new_shared_scheduler_state();
+
                 let state = AppState {
                     config_path: cli.config.clone(),
                     state_dir: cli.state_dir.clone(),
@@ -417,10 +521,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     telemetry,
                     ap_state,
                     device_rates,
+                    scheduler_state,
                     events_tx,
                     apply_lock: Arc::new(tokio::sync::Mutex::new(())),
                     dry_run,
                 };
+                if !dry_run {
+                    nulkast_fw::scheduler::spawn_scheduler(state.clone());
+                }
                 let app = build_router(state);
                 let listener = tokio::net::TcpListener::bind(bind)
                     .await

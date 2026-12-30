@@ -1,4 +1,5 @@
 use crate::config::FwConfig;
+use crate::scheduler::{self, EffectiveInternetBlock};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,15 @@ pub struct PendingRollback {
 /// Generate a complete, self-contained atomic nftables ruleset.
 /// Only touches our own `inet nulkast_fw` and `ip nulkast_nat` tables.
 pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
+    let effective_block = scheduler::evaluate_now(&cfg.internet_block);
+    render_ruleset_with_block(cfg, &effective_block)
+}
+
+/// Generate a complete atomic nftables ruleset with an explicit evaluated internet-block state.
+pub fn render_ruleset_with_block(
+    cfg: &FwConfig,
+    internet_block: &EffectiveInternetBlock,
+) -> Result<String, String> {
     cfg.validate()?;
 
     let wan = &cfg.interfaces.wan;
@@ -71,6 +81,34 @@ pub fn render_ruleset(cfg: &FwConfig) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    };
+
+    let exempt_macs_elems = if internet_block.exempt_macs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "        elements = {{ {} }}\n",
+            internet_block
+                .exempt_macs
+                .iter()
+                .map(|m| m.to_lowercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+
+    let internet_block_rule = if internet_block.active {
+        if internet_block.exempt_macs.is_empty() {
+            format!(
+                "        iifname {{ {all_client_set} }} oifname \"{wan}\" counter drop comment \"internet_block_drop\"\n"
+            )
+        } else {
+            format!(
+                "        iifname {{ {all_client_set} }} oifname \"{wan}\" ether saddr != @internet_block_exempt_macs counter drop comment \"internet_block_drop\"\n"
+            )
+        }
+    } else {
+        String::new()
     };
 
     let mgmt_rule = match &cfg.interfaces.mgmt {
@@ -141,6 +179,10 @@ table inet nulkast_fw {{
         type ether_addr
 {paused_macs_elems}    }}
 
+    set internet_block_exempt_macs {{
+        type ether_addr
+{exempt_macs_elems}    }}
+
     chain input {{
         type filter hook input priority 0; policy drop;
 
@@ -159,7 +201,7 @@ table inet nulkast_fw {{
         ct state invalid drop
 
         iifname {{ {all_client_set} }} ether saddr @paused_macs counter drop comment "paused_device_drop"
-        ip daddr @blocked_ips counter drop comment "blocked_dst_ip_drop"
+{internet_block_rule}        ip daddr @blocked_ips counter drop comment "blocked_dst_ip_drop"
         ip saddr @blocked_ips counter drop comment "blocked_src_ip_drop"
 {dot_block_rules}{ids_rules}
         ct state established,related accept
@@ -350,5 +392,63 @@ mod tests {
         assert!(rs.contains("iifname { \"br0\" } oifname \"br0.20\" counter accept comment \"lan_to_vlan_iot\""));
         assert!(rs.contains("iifname { \"br0\", \"br0.20\" } udp dport 53 counter redirect to :53"));
         assert!(!rs.contains("iifname \"br0.20\" oifname \"br0\""));
+    }
+
+    #[test]
+    fn renders_internet_block_with_and_without_exempt_macs() {
+        let mut cfg = FwConfig::default();
+        cfg.interfaces.wan = "wan0".into();
+        cfg.interfaces.lan = vec!["br0".into()];
+
+        // Inactive -> no internet_block_drop rule
+        let inactive = EffectiveInternetBlock {
+            active: false,
+            reason: "inactive".into(),
+            active_schedule_ids: vec![],
+            active_schedule_names: vec![],
+            exempt_macs: vec!["aa:bb:cc:dd:ee:ff".into()],
+            snoozed_until_unix: None,
+            local_time: String::new(),
+            timezone: String::new(),
+            weekday: "mon".into(),
+        };
+        let rs_off = render_ruleset_with_block(&cfg, &inactive).unwrap();
+        assert!(!rs_off.contains("internet_block_drop"));
+        assert!(rs_off.contains("set internet_block_exempt_macs"));
+
+        // Active with exempt devices -> drops all LAN/VLAN -> WAN except @internet_block_exempt_macs
+        let active_with_exempt = EffectiveInternetBlock {
+            active: true,
+            reason: "schedule".into(),
+            active_schedule_ids: vec!["bedtime".into()],
+            active_schedule_names: vec!["Bedtime".into()],
+            exempt_macs: vec!["aa:bb:cc:dd:ee:ff".into(), "11:22:33:44:55:66".into()],
+            snoozed_until_unix: None,
+            local_time: String::new(),
+            timezone: String::new(),
+            weekday: "mon".into(),
+        };
+        let rs_on = render_ruleset_with_block(&cfg, &active_with_exempt).unwrap();
+        assert!(rs_on.contains("elements = { aa:bb:cc:dd:ee:ff, 11:22:33:44:55:66 }"));
+        assert!(rs_on.contains(
+            "iifname { \"br0\" } oifname \"wan0\" ether saddr != @internet_block_exempt_macs counter drop comment \"internet_block_drop\""
+        ));
+        // Must appear before ct state established,related accept so existing streams are cut off immediately
+        let drop_pos = rs_on.find("internet_block_drop").unwrap();
+        let est_pos = rs_on.find("ct state established,related accept").unwrap();
+        // Second occurrence of ct state established,related accept is in forward chain
+        let fwd_pos = rs_on.find("chain forward").unwrap();
+        let fwd_est_pos = rs_on[fwd_pos..].find("ct state established,related accept").unwrap() + fwd_pos;
+        assert!(drop_pos > fwd_pos && drop_pos < fwd_est_pos && est_pos < fwd_pos);
+
+        // Active with zero exempt devices -> unconditional LAN/VLAN -> WAN drop
+        let active_no_exempt = EffectiveInternetBlock {
+            exempt_macs: vec![],
+            ..active_with_exempt
+        };
+        let rs_all = render_ruleset_with_block(&cfg, &active_no_exempt).unwrap();
+        assert!(rs_all.contains(
+            "iifname { \"br0\" } oifname \"wan0\" counter drop comment \"internet_block_drop\""
+        ));
     }
 }

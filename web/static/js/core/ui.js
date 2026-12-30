@@ -57,6 +57,7 @@ const NAV_ITEMS = [
   { id: 'dns', href: '/dns', label: 'DNS' },
   { id: 'ids', href: '/ids', label: 'IDS / IPS' },
   { id: 'devices', href: '/devices', label: 'Devices' },
+  { id: 'schedule', href: '/schedule', label: 'Schedule' },
   { id: 'rules', href: '/rules', label: 'Rules' },
   { id: 'sqm', href: '/sqm', label: 'SQM / CAKE' },
   { id: 'audit', href: '/audit', label: 'Audit' },
@@ -77,6 +78,7 @@ export function initShell(activePageId, stream) {
         <span id="iface-summary" class="muted">connecting…</span>
       </div>
       <div class="topbar-controls">
+        <a id="ib-active-badge" href="/schedule" class="badge badge-danger hidden" style="text-decoration:none;">Internet Blocked</a>
         <span id="ws-badge" class="badge badge-warn">WS: connecting</span>
         <div id="theme-slot"></div>
       </div>`;
@@ -148,6 +150,15 @@ export async function refreshShellStatus() {
     const summary = $('iface-summary');
     if (summary) {
       summary.textContent = `WAN ${status.wan} · LAN ${status.lan.join(', ')}`;
+    }
+    const ibBadge = $('ib-active-badge');
+    if (ibBadge) {
+      if (status.internet_block_active) {
+        ibBadge.textContent = `Internet Blocked (${status.internet_block_reason}) · ${status.internet_block_exempt_count} exempt`;
+        ibBadge.classList.remove('hidden');
+      } else {
+        ibBadge.classList.add('hidden');
+      }
     }
     const banner = $('rollback-banner');
     if (banner) {

@@ -94,9 +94,17 @@ function render() {
         ? `<span style="${d.live_rx_bps >= 500_000 ? 'color:var(--rx);font-weight:700;' : ''}">${fmtBps(d.live_rx_bps)}</span> / <span style="${d.live_tx_bps >= 500_000 ? 'color:var(--tx);font-weight:700;' : ''}">${fmtBps(d.live_tx_bps)}</span>`
         : '<span class="muted">idle</span>'}</td>
       <td class="mono">${fmtBytes(d.bytes_tx)} / ${fmtBytes(d.bytes_rx)}</td>
-      <td><span class="badge ${d.paused ? 'badge-danger' : 'badge-ok'}">${d.paused ? 'paused' : 'active'}</span></td>
+      <td>
+        <span class="badge ${d.paused ? 'badge-danger' : 'badge-ok'}">${d.paused ? 'paused' : 'active'}</span>
+        ${d.exempt_from_internet_block ? ' <span class="badge badge-info" title="Excluded from scheduled/manual internet blocks">exempt</span>' : ''}
+      </td>
       <td style="white-space:nowrap;">
         <button type="button" class="btn btn-ghost" data-inspect-ip="${esc(d.ip)}" data-inspect-mac="${esc(d.mac)}">Inspect</button>
+        <button type="button" class="btn ${d.exempt_from_internet_block ? 'btn-ghost' : 'btn-ok'}"
+                data-toggle-exempt="${esc(d.mac)}" data-exempt="${d.exempt_from_internet_block}"
+                title="Exclude device from internet block scheduler">
+          ${d.exempt_from_internet_block ? 'Un-exempt' : 'Exempt'}
+        </button>
         <button type="button" class="btn ${d.paused ? 'btn-ok' : 'btn-danger'}"
                 data-toggle-mac="${esc(d.mac)}" data-paused="${d.paused}">
           ${d.paused ? 'Unpause' : 'Pause'}
@@ -266,6 +274,20 @@ $('devices-body').addEventListener('click', async (e) => {
   const inspBtn = e.target.closest('[data-inspect-ip]');
   if (inspBtn) {
     openInspector(inspBtn.dataset.inspectIp, inspBtn.dataset.inspectMac);
+    return;
+  }
+  const exBtn = e.target.closest('[data-toggle-exempt]');
+  if (exBtn) {
+    const mac = exBtn.dataset.toggleExempt;
+    const isEx = exBtn.dataset.exempt === 'true';
+    try {
+      if (isEx) await api.removeExemptMac(mac);
+      else await api.addExemptMac(mac);
+      toast(`${isEx ? 'Removed' : 'Added'} ${mac} ${isEx ? 'from' : 'to'} internet-block exclusions`);
+      load();
+    } catch (err) {
+      toast('Error: ' + err.message);
+    }
     return;
   }
   const btn = e.target.closest('[data-toggle-mac]');
